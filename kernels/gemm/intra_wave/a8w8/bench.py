@@ -53,7 +53,11 @@ if os.environ.get("TRITON_AMDGCNAS_PLUGIN"):
 # Put the shared kernels/gemm/utils/ on the path so the kernel's
 # `from common import get_pids` resolves to the shared helper.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "utils"))
-
+# scripts/graph_timer.py: the tutorial's timing rules (docs/benchmarking.md).
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "scripts")
+)
+import graph_timer  # noqa: E402
 from matmul_kernel import matmul as _matmul  # noqa: E402
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
@@ -104,15 +108,17 @@ def parse_args():
     parser.add_argument(
         "--rocprof",
         action="store_true",
-        help="Rocprof mode: run kernel 1000 times without do_bench. "
-        "Use with rocprofv3 --kernel-trace to measure timing externally.",
+        help="Profiler mode: instead of timing, issue --warmup-dispatches + --iters eager dispatches "
+        "back to back for an external profiler (rocprofv3 --pmc / --att / --kernel-trace).",
     )
     parser.add_argument(
-        "--rotating-buffer-size",
+        "--iters", type=int, default=1000, help="profiler mode: dispatches after the warm-up"
+    )
+    parser.add_argument(
+        "--warmup-dispatches",
         type=int,
-        default=512,
-        help="Total size (MB) of rotating tensors (a, b) for rocprof mode. "
-        "Should exceed GPU cache (L2+MALL) size. (default: 512)",
+        default=0,
+        help="profiler mode: dispatches before the --iters ones (see graph_timer.profile)",
     )
     parser.add_argument(
         "--schedule-hint",
@@ -120,6 +126,7 @@ def parse_args():
         help='Triton schedule_hint compile option for the kernel ("" turns the MFMA scheduler '
         "off; default: the kernel's own choice, see matmul() in matmul_kernel.py)",
     )
+    graph_timer.add_timing_args(parser)
     return parser.parse_args()
 
 
@@ -139,53 +146,17 @@ def test_correctness(matmul, gemm_sizes):
             print(f"[a8w8] {M=} {N=} {K=} dtype=f8: ❌ Triton and Torch differ")
 
 
-def gen_rotating_tensors(M, N, K, rotating_buffer_size_mb=512):
-    """Allocate multiple copies of (a, b) tensors to exceed GPU cache size.
+def set_maker(M, N, K):
+    """One rotating set: BF8 (e5m2) a and b from randn, and the fp16 output."""
 
-    Each iteration of the benchmark loop uses a different copy via i % block_count,
-    so cached data from the previous iteration is useless and the kernel always
-    starts with cold caches.
-    """
-    torch_dtype = torch.float8_e5m2
-    elem_bytes = torch.tensor([], dtype=torch_dtype).element_size()
-    a_size = M * K * elem_bytes
-    b_size = K * N * elem_bytes
-    total_size = a_size + b_size
-
-    block_count = max(1, rotating_buffer_size_mb * 1024 * 1024 // total_size)
-
-    a_list, b_list = [], []
-    for _ in range(block_count):
-        a = torch.randn((M, K), device=DEVICE, dtype=torch.float16).to(torch.float8_e5m2)
-        b = torch.randn((N, K), device=DEVICE, dtype=torch.float16).T.to(torch.float8_e5m2)
-        a_list.append(a)
-        b_list.append(b)
-
-    return a_list, b_list, block_count
-
-
-def run_rocprof_iterations(matmul, gemm_sizes, n_iters=1000, rotating_buffer_size_mb=512):
-    """Run the kernel n_iters times for each size using rotating tensors.
-
-    Rotating tensors ensure each iteration reads from different memory addresses,
-    defeating GPU cache and producing cold-cache timings similar to real workloads.
-    Designed to be wrapped by rocprofv3 --kernel-trace for external timing.
-    """
-    for M, N, K in gemm_sizes:
-        a_list, b_list, block_count = gen_rotating_tensors(M, N, K, rotating_buffer_size_mb)
-        print(
-            f"[a8w8] {M=} {N=} {K=} dtype=f8: "
-            f"rotating tensors: {block_count} copies, "
-            f"{block_count * (M*K + K*N) * a_list[0].element_size() / 1024**2:.0f} MB"
+    def make_set():
+        return dict(
+            a=torch.randn((M, K), device=DEVICE, dtype=torch.float16).to(torch.float8_e5m2),
+            b=torch.randn((N, K), device=DEVICE, dtype=torch.float16).T.to(torch.float8_e5m2),
+            c=torch.empty((M, N), device=DEVICE, dtype=torch.float16),
         )
-        # Warmup
-        matmul(a_list[0], b_list[0])
-        torch.cuda.synchronize()
-        for i in range(n_iters):
-            idx = i % block_count
-            matmul(a_list[idx], b_list[idx])
-        torch.cuda.synchronize()
-        print(f"[a8w8] {M=} {N=} {K=} dtype=f8: {n_iters} iterations done")
+
+    return make_set
 
 
 def main():
@@ -198,43 +169,28 @@ def main():
 
     test_correctness(matmul, gemm_sizes)
 
-    if args.rocprof:
-        run_rocprof_iterations(
-            matmul, gemm_sizes, rotating_buffer_size_mb=args.rotating_buffer_size
-        )
-        return
+    protocol = graph_timer.protocol_from_args(args)
+    for M, N, K in gemm_sizes:
+        sets = graph_timer.make_sets(set_maker(M, N, K), fill="randn->e5m2", n=args.sets)
 
-    configs = [
-        triton.testing.Benchmark(
-            x_names=["M", "N", "K"],
-            x_vals=gemm_sizes,
-            line_arg="dtype",
-            line_vals=["f8"],
-            line_names=["f8"],
-            styles=[("green", "-")],
-            ylabel="TFLOPS",
-            plot_name="matmul-performance",
-            args={},
-        )
-    ]
+        def launch(s):
+            matmul(s["a"], s["b"], c=s["c"])
 
-    @triton.testing.perf_report(configs)
-    def benchmark(M, N, K, dtype):
-        torch_dtype = torch.float16
-        a = torch.randn((M, K), device=DEVICE, dtype=torch_dtype)
-        b = torch.randn((N, K), device=DEVICE, dtype=torch_dtype).T
-        a = a.to(torch.float8_e5m2)
-        b = b.to(torch.float8_e5m2)
-        quantiles = [0.5, 0.2, 0.8]
-        ms, min_ms, max_ms = triton.testing.do_bench(lambda: matmul(a, b), quantiles=quantiles)
-
-        def perf(ms):
-            return 2 * M * N * K * 1e-12 / (ms * 1e-3)
-
-        return perf(ms), perf(max_ms), perf(min_ms)
-
-    print("\na8w8_kernel:")
-    benchmark.run(show_plots=False, print_data=True)
+        label = f"a8w8_kernel {M}x{N}x{K} f8"
+        if args.rocprof:
+            graph_timer.profile(sets, launch, args.warmup_dispatches, args.iters)
+            print(
+                f"[{label}] profiler mode: {args.warmup_dispatches} + {args.iters} dispatches "
+                f"over {len(sets)} rotating sets done"
+            )
+        else:
+            result = graph_timer.measure(
+                sets, launch, protocol, flops=2 * M * N * K, dtype="fp8", label=label
+            )
+            result.update(kernel="a8w8_kernel", M=M, N=N, K=K)
+            graph_timer.print_result(result, args.result_json)
+        sets = None  # free the sets before the next shape
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":
