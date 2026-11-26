@@ -434,14 +434,15 @@ def a8w8_kernel(
     gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_br_offsets, stored_value=c_br)
 
 
-def matmul(a, b, schedule_hint="mfma-schedule"):
+def matmul(a, b, schedule_hint="mfma-schedule", c=None):
     assert a.shape[1] == b.shape[0], "Incompatible dimensions"
     assert a.is_contiguous(), "Matrix A must be contiguous"
     M, K = a.shape
     K, N = b.shape
     BLOCK_M, BLOCK_N, BLOCK_K = 256, 256, 128
     num_warps = 4
-    c = torch.empty((M, N), device=a.device, dtype=torch.float16)
+    if c is None:  # pass c to reuse an output buffer (bench.py rotates them)
+        c = torch.empty((M, N), device=a.device, dtype=torch.float16)
     GRID_MN = triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N)
     grid = (GRID_MN, 1)
     NUM_XCDS = 8

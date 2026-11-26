@@ -54,26 +54,23 @@ if os.environ.get("LLVM_PASS_PLUGIN_PATH"):
 import torch
 import triton
 import triton.language as tl
-from triton.experimental import gluon
-from triton.experimental.gluon import language as gl
-from triton.experimental.gluon.language.amd import AMDMFMALayout, warp_pipeline_stage
-from triton.experimental.gluon.language.amd.cdna4 import async_copy as cdna4_async
-from triton.experimental.gluon.language.amd.cdna4 import mfma as mfma_cdna4
-from triton.experimental.gluon.language._layouts import (
-    DotOperandLayout,
-    DistributedLinearLayout,
-    PaddedSharedLayout,
-)
-
-
 from common import (
+    MetaData,
     get_shape_from_layout,
     get_strides_from_layout,
-    MetaData,
     nan_propagating_max,
     remap_xcd,
 )
-
+from triton.experimental import gluon
+from triton.experimental.gluon import language as gl
+from triton.experimental.gluon.language._layouts import (
+    DistributedLinearLayout,
+    DotOperandLayout,
+    PaddedSharedLayout,
+)
+from triton.experimental.gluon.language.amd import AMDMFMALayout, warp_pipeline_stage
+from triton.experimental.gluon.language.amd.cdna4 import async_copy as cdna4_async
+from triton.experimental.gluon.language.amd.cdna4 import mfma as mfma_cdna4
 
 # ---------------------------------------------------------------------------
 # The eight per-tile operations of the rotated 4-cluster loop.
@@ -91,6 +88,7 @@ from common import (
 #   ACV    -- async-copy  V  (global -> LDS)
 #
 # ---------------------------------------------------------------------------
+
 
 @gluon.jit
 def sc_vec1(qk, m_run, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr):
@@ -152,6 +150,7 @@ def sc_vec2(acc, l_i, p, alpha, p_dot_layout: gl.constexpr, out_dtype: gl.conste
 # Autotune configs
 # ---------------------------------------------------------------------------
 
+
 def get_gluon_cdna_autotune_configs():
     # Simplified tutorial baseline: the single most performant config for the
     # focus shape (D=128, non-causal). Full autotune space is in git history.
@@ -162,33 +161,63 @@ def get_gluon_cdna_autotune_configs():
     # several percent of throughput. The tuple form is required -- as a string, "0,0" is
     # split on its comma.
     return [
-        triton.Config({'BLOCK_M': 256, 'BLOCK_N': 64, 'waves_per_eu': 2,
-                       'llvm_fn_attrs': (("amdgpu-agpr-alloc", "0,0"),)}, num_warps=8),
+        triton.Config(
+            {
+                "BLOCK_M": 256,
+                "BLOCK_N": 64,
+                "waves_per_eu": 2,
+                "llvm_fn_attrs": (("amdgpu-agpr-alloc", "0,0"),),
+            },
+            num_warps=8,
+        ),
     ]
 
 
-GLUON_AUTOTUNE_KEYS = ['IS_CAUSAL', 'N_CTX', 'HQ', 'HK']
+GLUON_AUTOTUNE_KEYS = ["IS_CAUSAL", "N_CTX", "HQ", "HK"]
 
 
 # ---------------------------------------------------------------------------
 # Main Gluon kernel
 # ---------------------------------------------------------------------------
 
+
 @triton.autotune(
     configs=get_gluon_cdna_autotune_configs(),
     key=GLUON_AUTOTUNE_KEYS,
 )
 @gluon.jit
-def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
-                   stride_qz, stride_qh, stride_qm, stride_qk,
-                   stride_kz, stride_kh, stride_kn, stride_kk,
-                   stride_vz, stride_vh, stride_vk, stride_vn,
-                   stride_oz, stride_oh, stride_om, stride_on,
-                   HQ: gl.constexpr, HK: gl.constexpr,
-                   N_CTX: gl.constexpr,
-                   IS_CAUSAL: gl.constexpr,
-                   BLOCK_M: gl.constexpr, BLOCK_DMODEL: gl.constexpr, BLOCK_N: gl.constexpr,
-                   SCALE_ON_Q: gl.constexpr = True):
+def gluon_attn_fwd(
+    Q,
+    K,
+    V,
+    SM_SCALE: gl.constexpr,
+    L,
+    Out,
+    stride_qz,
+    stride_qh,
+    stride_qm,
+    stride_qk,
+    stride_kz,
+    stride_kh,
+    stride_kn,
+    stride_kk,
+    stride_vz,
+    stride_vh,
+    stride_vk,
+    stride_vn,
+    stride_oz,
+    stride_oh,
+    stride_om,
+    stride_on,
+    HQ: gl.constexpr,
+    HK: gl.constexpr,
+    N_CTX: gl.constexpr,
+    IS_CAUSAL: gl.constexpr,
+    BLOCK_M: gl.constexpr,
+    BLOCK_DMODEL: gl.constexpr,
+    BLOCK_N: gl.constexpr,
+    SCALE_ON_Q: gl.constexpr = True,
+):
     """
     Gluon FMHA forward kernel (AMD CDNA4 / gfx950).
     Grid: (num_heads_q, num_m_blocks, batch)
@@ -197,20 +226,29 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
 
     off_h_q = gl.program_id(0)
     off_h_q = remap_xcd(off_h_q, HQ)
-    start_m  = gl.program_id(1)
-    off_z    = gl.program_id(2)
-    off_h_k  = off_h_q * HK // HQ
+    start_m = gl.program_id(1)
+    off_z = gl.program_id(2)
+    off_h_k = off_h_q * HK // HQ
 
-    mma_layout: gl.constexpr = AMDMFMALayout(version=4, instr_shape=[32, 32, 16],
-                                              transposed=True, warps_per_cta=[num_warps, 1])
-    k_width:          gl.constexpr = 8
+    mma_layout: gl.constexpr = AMDMFMALayout(
+        version=4, instr_shape=[32, 32, 16], transposed=True, warps_per_cta=[num_warps, 1]
+    )
+    k_width: gl.constexpr = 8
     threads_per_warp: gl.constexpr = 64
-    pv_k_width:       gl.constexpr = 4
+    pv_k_width: gl.constexpr = 4
 
-    q_dot_layout:  gl.constexpr = DotOperandLayout(operand_index=0, parent=mma_layout, k_width=k_width)
-    kt_dot_layout: gl.constexpr = DotOperandLayout(operand_index=1, parent=mma_layout, k_width=k_width)
-    p_dot_layout:  gl.constexpr = DotOperandLayout(operand_index=0, parent=mma_layout, k_width=pv_k_width)
-    v_dot_layout:  gl.constexpr = DotOperandLayout(operand_index=1, parent=mma_layout, k_width=pv_k_width)
+    q_dot_layout: gl.constexpr = DotOperandLayout(
+        operand_index=0, parent=mma_layout, k_width=k_width
+    )
+    kt_dot_layout: gl.constexpr = DotOperandLayout(
+        operand_index=1, parent=mma_layout, k_width=k_width
+    )
+    p_dot_layout: gl.constexpr = DotOperandLayout(
+        operand_index=0, parent=mma_layout, k_width=pv_k_width
+    )
+    v_dot_layout: gl.constexpr = DotOperandLayout(
+        operand_index=1, parent=mma_layout, k_width=pv_k_width
+    )
 
     # Store layout for the O tile (BLOCK_M x BLOCK_DMODEL = 256 x 128). `order=[1, 0]` puts
     # the D axis contiguous, and `threads_per_warp=[4, 16]` spreads 16 lanes along it: 16
@@ -218,32 +256,42 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
     # one full row as 256 contiguous bytes, and the 8 bf16 per lane are exactly the
     # `dwordx4` the store wants.
     blocked_layout: gl.constexpr = gl.BlockedLayout(
-        size_per_thread=[1, 8], threads_per_warp=[4, threads_per_warp // 4],
-        warps_per_cta=[num_warps, 1], order=[1, 0])
+        size_per_thread=[1, 8],
+        threads_per_warp=[4, threads_per_warp // 4],
+        warps_per_cta=[num_warps, 1],
+        order=[1, 0],
+    )
 
     # The LSE store is 1-D over BLOCK_M and wants consecutive rows on consecutive lanes, so
     # it needs its own M-major arrangement: `threads_per_warp=[16, 4]` puts 16 lanes along M
     # and `lse` goes out as 2 contiguous `global_store_dword`. Reusing `blocked_layout` for it
     # would leave 4 lanes along M and 8 stride-4 stores.
     lse_layout: gl.constexpr = gl.BlockedLayout(
-        size_per_thread=[1, 8], threads_per_warp=[threads_per_warp // 4, 4],
-        warps_per_cta=[num_warps, 1], order=[1, 0])
+        size_per_thread=[1, 8],
+        threads_per_warp=[threads_per_warp // 4, 4],
+        warps_per_cta=[num_warps, 1],
+        order=[1, 0],
+    )
 
-    offs_m_layout:    gl.constexpr = gl.SliceLayout(dim=1, parent=blocked_layout)
-    offs_d_layout:    gl.constexpr = gl.SliceLayout(dim=0, parent=blocked_layout)
+    offs_m_layout: gl.constexpr = gl.SliceLayout(dim=1, parent=blocked_layout)
+    offs_d_layout: gl.constexpr = gl.SliceLayout(dim=0, parent=blocked_layout)
     offs_m_lse_layout: gl.constexpr = gl.SliceLayout(dim=1, parent=lse_layout)
-    mma_m_layout:     gl.constexpr = gl.SliceLayout(dim=1, parent=mma_layout)
+    mma_m_layout: gl.constexpr = gl.SliceLayout(dim=1, parent=mma_layout)
 
-    offs_m    = start_m * BLOCK_M + gl.arange(0, BLOCK_M, layout=offs_m_layout)
-    offs_d    = gl.arange(0, BLOCK_DMODEL, layout=offs_d_layout)
+    offs_m = start_m * BLOCK_M + gl.arange(0, BLOCK_M, layout=offs_m_layout)
+    offs_d = gl.arange(0, BLOCK_DMODEL, layout=offs_d_layout)
     offs_m_lse = start_m * BLOCK_M + gl.arange(0, BLOCK_M, layout=offs_m_lse_layout)
 
     q_base = Q + off_z * stride_qz + off_h_q * stride_qh
     k_base = K + off_z * stride_kz + off_h_k * stride_kh
     v_base = V + off_z * stride_vz + off_h_k * stride_vh
 
-    q_smem_layout: gl.constexpr = gl.SwizzledSharedLayout(vec=8, per_phase=1, max_phase=16, order=[1, 0])
-    q_smem = gl.allocate_shared_memory(Q.dtype.element_ty, [BLOCK_M, BLOCK_DMODEL], layout=q_smem_layout)
+    q_smem_layout: gl.constexpr = gl.SwizzledSharedLayout(
+        vec=8, per_phase=1, max_phase=16, order=[1, 0]
+    )
+    q_smem = gl.allocate_shared_memory(
+        Q.dtype.element_ty, [BLOCK_M, BLOCK_DMODEL], layout=q_smem_layout
+    )
 
     q_ptrs = q_base + offs_m[:, None] * stride_qm + offs_d[None, :] * stride_qk
     q_mask = offs_m[:, None] < N_CTX
@@ -259,58 +307,81 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
     q_smem.store(q)
     q_dot = q_smem.load(q_dot_layout)
 
-    m_i  = gl.full([BLOCK_M], float("-inf"), dtype=gl.float32, layout=mma_m_layout)
-    l_i  = gl.full([BLOCK_M], 1.0,           dtype=gl.float32, layout=mma_m_layout)
-    acc  = gl.zeros([BLOCK_M, BLOCK_DMODEL],  dtype=gl.float32, layout=mma_layout)
-
+    m_i = gl.full([BLOCK_M], float("-inf"), dtype=gl.float32, layout=mma_m_layout)
+    l_i = gl.full([BLOCK_M], 1.0, dtype=gl.float32, layout=mma_m_layout)
+    acc = gl.zeros([BLOCK_M, BLOCK_DMODEL], dtype=gl.float32, layout=mma_layout)
 
     # Simplified tutorial kernel: non-causal, K length a multiple of BLOCK_N, so
     # every K/V block is full and unmasked (no causal / no ragged-tail masking).
     n_blocks = (N_CTX + BLOCK_N - 1) // BLOCK_N
 
-
     # Single supported config: D=128, BLOCK_N=64, 8 warps. The full per-
     # (BLOCK_DMODEL, BLOCK_N, num_warps) layout dispatch was dropped for the tutorial.
     kt_offset_bases: gl.constexpr = [
-        [1, 0], [2, 0], [4, 0], [8, 0], [16, 0], [32, 0], [64, 0],
-        [0, 16], [0, 32],
-        [0, 1], [0, 2], [0, 4], [0, 8]
+        [1, 0],
+        [2, 0],
+        [4, 0],
+        [8, 0],
+        [16, 0],
+        [32, 0],
+        [64, 0],
+        [0, 16],
+        [0, 32],
+        [0, 1],
+        [0, 2],
+        [0, 4],
+        [0, 8],
     ]
     v_offset_bases: gl.constexpr = [
-        [0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [0, 32], [0, 64],
-        [16, 0], [32, 0],
-        [1, 0], [2, 0], [4, 0], [8, 0]
+        [0, 1],
+        [0, 2],
+        [0, 4],
+        [0, 8],
+        [0, 16],
+        [0, 32],
+        [0, 64],
+        [16, 0],
+        [32, 0],
+        [1, 0],
+        [2, 0],
+        [4, 0],
+        [8, 0],
     ]
     kt_async_layout: gl.constexpr = DistributedLinearLayout(
         reg_bases=[[1, 0], [2, 0], [4, 0], [0, 8]],
         lane_bases=[[8, 0], [16, 0], [32, 0], [64, 0], [0, 16], [0, 32]],
         warp_bases=[[0, 1], [0, 2], [0, 4]],
         block_bases=[],
-        shape=[BLOCK_DMODEL, BLOCK_N])
+        shape=[BLOCK_DMODEL, BLOCK_N],
+    )
     v_async_layout: gl.constexpr = DistributedLinearLayout(
         reg_bases=[[0, 1], [0, 2], [0, 4], [8, 0]],
         lane_bases=[[0, 8], [0, 16], [0, 32], [0, 64], [16, 0], [32, 0]],
         warp_bases=[[1, 0], [2, 0], [4, 0]],
         block_bases=[],
-        shape=[BLOCK_N, BLOCK_DMODEL])
+        shape=[BLOCK_N, BLOCK_DMODEL],
+    )
 
     kt_async_smem_layout: gl.constexpr = PaddedSharedLayout(
         interval_padding_pairs=[[512, 8]],
         offset_bases=kt_offset_bases,
         cga_layout=[],
-        shape=[BLOCK_DMODEL, BLOCK_N])
+        shape=[BLOCK_DMODEL, BLOCK_N],
+    )
     v_async_smem_layout: gl.constexpr = PaddedSharedLayout(
         interval_padding_pairs=[[512, 32]],
         offset_bases=v_offset_bases,
         cga_layout=[],
-        shape=[BLOCK_N, BLOCK_DMODEL])
+        shape=[BLOCK_N, BLOCK_DMODEL],
+    )
 
     BUF_DEPTH: gl.constexpr = 2
     kt_smem = gl.allocate_shared_memory(
-        Q.dtype.element_ty, [BUF_DEPTH, BLOCK_DMODEL, BLOCK_N], layout=kt_async_smem_layout)
+        Q.dtype.element_ty, [BUF_DEPTH, BLOCK_DMODEL, BLOCK_N], layout=kt_async_smem_layout
+    )
     v_smem = gl.allocate_shared_memory(
-        Q.dtype.element_ty, [BUF_DEPTH, BLOCK_N, BLOCK_DMODEL], layout=v_async_smem_layout)
-
+        Q.dtype.element_ty, [BUF_DEPTH, BLOCK_N, BLOCK_DMODEL], layout=v_async_smem_layout
+    )
 
     # === Rotated 4-cluster pipelined inner loop (inlined) ===
     # Whole [0, n_blocks) K/V range; every block full and unmasked.
@@ -336,13 +407,17 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
     # from a base pointer advanced by a constant step, so the offset never changes.
     kt_ad: gl.constexpr = gl.SliceLayout(dim=1, parent=kt_async_layout)
     kt_an: gl.constexpr = gl.SliceLayout(dim=0, parent=kt_async_layout)
-    kt_off = (gl.arange(0, BLOCK_DMODEL, layout=kt_ad)[:, None] * stride_kk
-              + gl.arange(0, BLOCK_N, layout=kt_an)[None, :] * stride_kn)
+    kt_off = (
+        gl.arange(0, BLOCK_DMODEL, layout=kt_ad)[:, None] * stride_kk
+        + gl.arange(0, BLOCK_N, layout=kt_an)[None, :] * stride_kn
+    )
     v_an: gl.constexpr = gl.SliceLayout(dim=1, parent=v_async_layout)
     v_ad: gl.constexpr = gl.SliceLayout(dim=0, parent=v_async_layout)
-    v_off = (gl.arange(0, BLOCK_N, layout=v_an)[:, None] * stride_vk
-             + gl.arange(0, BLOCK_DMODEL, layout=v_ad)[None, :] * stride_vn)
-    kt_step = BLOCK_N * stride_kn   # per-tile base pointer advance
+    v_off = (
+        gl.arange(0, BLOCK_N, layout=v_an)[:, None] * stride_vk
+        + gl.arange(0, BLOCK_DMODEL, layout=v_ad)[None, :] * stride_vn
+    )
+    kt_step = BLOCK_N * stride_kn  # per-tile base pointer advance
     v_step = BLOCK_N * stride_vk
 
     cdna4_async.wait_group(0)
@@ -368,23 +443,29 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
     cdna4_async.buffer_load_to_shared(kt_smem.index(0), k_base, kt_off)
     cdna4_async.commit_group()  # ACK[0]
     cdna4_async.buffer_load_to_shared(v_smem.index(0), v_base, v_off)
-    cdna4_async.commit_group()   # ACV[0]
+    cdna4_async.commit_group()  # ACV[0]
     cdna4_async.buffer_load_to_shared(kt_smem.index(1), k_base + kt_step, kt_off)
     cdna4_async.commit_group()  # ACK[1]
 
-    cdna4_async.wait_group(2)                                       # K[0] complete
-    kt0 = cdna4_async.load_shared_relaxed(kt_smem.index(0), kt_dot_layout)                    # LRK[0] -> K regs tile 0
+    cdna4_async.wait_group(2)  # K[0] complete
+    kt0 = cdna4_async.load_shared_relaxed(
+        kt_smem.index(0), kt_dot_layout
+    )  # LRK[0] -> K regs tile 0
     qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
     qk = mfma_cdna4(q_dot, kt0, qk)  # dot_qk[0] -> qk[0]
-    m_run, p_c, alpha_c = sc_vec1(qk, m_i, qk_scale, SCALE_ON_Q)   # VEC1[0] -> m_new[0], p[0], alpha[0]=0
+    m_run, p_c, alpha_c = sc_vec1(
+        qk, m_i, qk_scale, SCALE_ON_Q
+    )  # VEC1[0] -> m_new[0], p[0], alpha[0]=0
 
-    gl.barrier()                                                   # WAR: LRK[0] ds_read vs K[2] write
+    gl.barrier()  # WAR: LRK[0] ds_read vs K[2] write
     cdna4_async.buffer_load_to_shared(kt_smem.index(0), k_base + 2 * kt_step, kt_off)
     cdna4_async.commit_group()  # ACK[2] (slot0 reuse)
-    cdna4_async.wait_group(1)                                       # K[1] complete
-    kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(1), kt_dot_layout)                 # LRK[1] -> K regs tile 1
+    cdna4_async.wait_group(1)  # K[1] complete
+    kt_dot = cdna4_async.load_shared_relaxed(
+        kt_smem.index(1), kt_dot_layout
+    )  # LRK[1] -> K regs tile 1
     cdna4_async.buffer_load_to_shared(v_smem.index(1), v_base + v_step, v_off)
-    cdna4_async.commit_group()   # ACV[1]
+    cdna4_async.commit_group()  # ACV[1]
 
     # -- Main loop (2x-unrolled: even tile then odd tile) ------------------
     # Runs output tiles [block_start, block_end-3). Unrolling by BUF_DEPTH=2
@@ -398,39 +479,47 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
         # even tile (block_n): LDS slots cur=0, next=1
         with warp_pipeline_stage("dot1"):
             qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
-            qk = mfma_cdna4(q_dot, kt_dot, qk)   # dot_qk
-            acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)   # VEC2
+            qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk
+            acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)  # VEC2
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
-            v_dot = cdna4_async.load_shared_relaxed(v_smem.index(0), v_dot_layout)   # LRV
-            cdna4_async.buffer_load_to_shared(kt_smem.index(1), k_base + (block_n + 3) * kt_step, kt_off)   # ACK
+            v_dot = cdna4_async.load_shared_relaxed(v_smem.index(0), v_dot_layout)  # LRV
+            cdna4_async.buffer_load_to_shared(
+                kt_smem.index(1), k_base + (block_n + 3) * kt_step, kt_off
+            )  # ACK
             cdna4_async.commit_group()
         with warp_pipeline_stage("dot2"):
-            acc = mfma_cdna4(p_dot, v_dot, acc)   # dot_pv
-            m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)   # VEC1
+            acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv
+            m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)  # VEC1
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem2"):
-            kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(0), kt_dot_layout)   # LRK
-            cdna4_async.buffer_load_to_shared(v_smem.index(0), v_base + (block_n + 2) * v_step, v_off)   # ACV
+            kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(0), kt_dot_layout)  # LRK
+            cdna4_async.buffer_load_to_shared(
+                v_smem.index(0), v_base + (block_n + 2) * v_step, v_off
+            )  # ACV
             cdna4_async.commit_group()
 
         # odd tile (block_n+1): LDS slots cur=1, next=0
         with warp_pipeline_stage("dot1"):
             qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
-            qk = mfma_cdna4(q_dot, kt_dot, qk)   # dot_qk
-            acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)   # VEC2
+            qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk
+            acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)  # VEC2
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
-            v_dot = cdna4_async.load_shared_relaxed(v_smem.index(1), v_dot_layout)   # LRV
-            cdna4_async.buffer_load_to_shared(kt_smem.index(0), k_base + (block_n + 4) * kt_step, kt_off)   # ACK
+            v_dot = cdna4_async.load_shared_relaxed(v_smem.index(1), v_dot_layout)  # LRV
+            cdna4_async.buffer_load_to_shared(
+                kt_smem.index(0), k_base + (block_n + 4) * kt_step, kt_off
+            )  # ACK
             cdna4_async.commit_group()
         with warp_pipeline_stage("dot2"):
-            acc = mfma_cdna4(p_dot, v_dot, acc)   # dot_pv
-            m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)   # VEC1
+            acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv
+            m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)  # VEC1
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem2"):
-            kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(1), kt_dot_layout)   # LRK
-            cdna4_async.buffer_load_to_shared(v_smem.index(1), v_base + (block_n + 3) * v_step, v_off)   # ACV
+            kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(1), kt_dot_layout)  # LRK
+            cdna4_async.buffer_load_to_shared(
+                v_smem.index(1), v_base + (block_n + 3) * v_step, v_off
+            )  # ACV
             cdna4_async.commit_group()
 
     # -- Odd tail tile (constexpr; only when n_blocks is even) -------------
@@ -438,20 +527,24 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
         block_n = block_start + main_loop_pairs * 2
         with warp_pipeline_stage("dot1"):
             qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
-            qk = mfma_cdna4(q_dot, kt_dot, qk)   # dot_qk
-            acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)   # VEC2
+            qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk
+            acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)  # VEC2
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
-            v_dot = cdna4_async.load_shared_relaxed(v_smem.index(0), v_dot_layout)   # LRV
-            cdna4_async.buffer_load_to_shared(kt_smem.index(1), k_base + (block_n + 3) * kt_step, kt_off)   # ACK
+            v_dot = cdna4_async.load_shared_relaxed(v_smem.index(0), v_dot_layout)  # LRV
+            cdna4_async.buffer_load_to_shared(
+                kt_smem.index(1), k_base + (block_n + 3) * kt_step, kt_off
+            )  # ACK
             cdna4_async.commit_group()
         with warp_pipeline_stage("dot2"):
-            acc = mfma_cdna4(p_dot, v_dot, acc)   # dot_pv
-            m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)   # VEC1
+            acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv
+            m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)  # VEC1
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem2"):
-            kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(0), kt_dot_layout)   # LRK
-            cdna4_async.buffer_load_to_shared(v_smem.index(0), v_base + (block_n + 2) * v_step, v_off)   # ACV
+            kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(0), kt_dot_layout)  # LRK
+            cdna4_async.buffer_load_to_shared(
+                v_smem.index(0), v_base + (block_n + 2) * v_step, v_off
+            )  # ACV
             cdna4_async.commit_group()
 
     # -- Drain (last 3 output tiles, no OOB global prefetch) ---------------
@@ -467,41 +560,42 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
 
     # output tile n-3 (also issues the final V prefetch, ACV[n-1])
     qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
-    qk = mfma_cdna4(q_dot, kt_dot, qk)   # dot_qk[n-2]
-    cdna4_async.wait_group(2)                                           # V[n-3] complete
-    v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm3), v_dot_layout)                    # LRV[n-3]
+    qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk[n-2]
+    cdna4_async.wait_group(2)  # V[n-3] complete
+    v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm3), v_dot_layout)  # LRV[n-3]
     acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)  # VEC2[n-3]
-    acc = mfma_cdna4(p_dot, v_dot, acc)                                  # dot_pv[n-3]
+    acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv[n-3]
     m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)  # VEC1[n-2] -> m_new, p[n-2]
-    gl.barrier()                                                       # WAR: LRV[n-3] vs V[n-1] write
+    gl.barrier()  # WAR: LRV[n-3] vs V[n-1] write
     cdna4_async.buffer_load_to_shared(v_smem.index(s_nm1), v_base + nm1 * v_step, v_off)
-    cdna4_async.commit_group()   # ACV[n-1]
-    cdna4_async.wait_group(2)                                           # K[n-1] complete
-    kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(s_nm1), kt_dot_layout)                 # LRK[n-1] -> K regs tile n-1
+    cdna4_async.commit_group()  # ACV[n-1]
+    cdna4_async.wait_group(2)  # K[n-1] complete
+    kt_dot = cdna4_async.load_shared_relaxed(
+        kt_smem.index(s_nm1), kt_dot_layout
+    )  # LRK[n-1] -> K regs tile n-1
 
     # output tile n-2
     qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
-    qk = mfma_cdna4(q_dot, kt_dot, qk)   # dot_qk[n-1]
-    cdna4_async.wait_group(1)                                           # V[n-2] complete
-    v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm2), v_dot_layout)                    # LRV[n-2]
+    qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk[n-1]
+    cdna4_async.wait_group(1)  # V[n-2] complete
+    v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm2), v_dot_layout)  # LRV[n-2]
     acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)  # VEC2[n-2]
-    acc = mfma_cdna4(p_dot, v_dot, acc)                                  # dot_pv[n-2]
+    acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv[n-2]
     m_run, p_c, alpha_c = sc_vec1(qk, m_run, qk_scale, SCALE_ON_Q)  # VEC1[n-1] -> m_new, p[n-1]
 
     # output tile n-1 (final; no further dot_qk / prefetch)
-    cdna4_async.wait_group(0)                                           # V[n-1] complete
-    v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm1), v_dot_layout)                    # LRV[n-1]
+    cdna4_async.wait_group(0)  # V[n-1] complete
+    v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm1), v_dot_layout)  # LRV[n-1]
     acc, l_i, p_dot = sc_vec2(acc, l_i, p_c, alpha_c, p_dot_layout, q_dot.dtype)  # VEC2[n-1]
-    acc = mfma_cdna4(p_dot, v_dot, acc)                                  # dot_pv[n-1]
-
+    acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv[n-1]
 
     m_i = m_run
     l_recip = 1.0 / l_i
     acc = acc * l_recip[:, None]
 
-    o_base  = Out + off_z * stride_oz + off_h_q * stride_oh
-    o_ptrs  = o_base + offs_m[:, None] * stride_om + offs_d[None, :] * stride_on
-    o_mask  = offs_m[:, None] < N_CTX
+    o_base = Out + off_z * stride_oz + off_h_q * stride_oh
+    o_ptrs = o_base + offs_m[:, None] * stride_om + offs_d[None, :] * stride_on
+    o_mask = offs_m[:, None] < N_CTX
     # Downcast first, then convert the layout: `convert_layout` out of the mma layout goes
     # through LDS, and doing it in bf16 halves the bytes that round trip.
     acc_out = acc.to(Out.dtype.element_ty)
@@ -519,7 +613,8 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
 # Metadata / input helpers (adapted from flash_attention.py)
 # ---------------------------------------------------------------------------
 
-def run_gluon_attention(q, k, v, o, metadata: MetaData, scale_on_q: bool = True):
+
+def run_gluon_attention(q, k, v, o, metadata: MetaData, scale_on_q: bool = True, M=None):
     """Run gluon_attn_fwd on the given inputs and write output into o.
 
     Simplified tutorial kernel: non-causal self-attention (Q and K share one N_CTX),
@@ -528,20 +623,34 @@ def run_gluon_attention(q, k, v, o, metadata: MetaData, scale_on_q: bool = True)
     """
     assert not metadata.causal, "simplified FMHA v3 tutorial kernel supports non-causal only"
     assert metadata.max_seqlens_k % 64 == 0, "K seqlen must be a multiple of BLOCK_N (64)"
-    assert metadata.max_seqlens_q == metadata.max_seqlens_k, "combined N_CTX requires Q seqlen == K seqlen"
+    assert (
+        metadata.max_seqlens_q == metadata.max_seqlens_k
+    ), "combined N_CTX requires Q seqlen == K seqlen"
     batch, nheads_q, nheads_k, head_size = get_shape_from_layout(q, k, metadata)
     assert head_size & (head_size - 1) == 0, "head dim must be a power of two"
     q_strides, k_strides, v_strides, o_strides = get_strides_from_layout(q, k, v, o, metadata)
 
-    M = torch.empty((batch, nheads_q, metadata.max_seqlens_q), device=q.device, dtype=torch.float32)
+    if M is None:  # softmax statistics; pass M to reuse a buffer (bench.py rotates them)
+        M = torch.empty(
+            (batch, nheads_q, metadata.max_seqlens_q), device=q.device, dtype=torch.float32
+        )
 
     def grid(META):
-        return (nheads_q, triton.cdiv(metadata.max_seqlens_q, META['BLOCK_M']), batch)
+        return (nheads_q, triton.cdiv(metadata.max_seqlens_q, META["BLOCK_M"]), batch)
 
     gluon_attn_fwd[grid](
-        q, k, v, metadata.sm_scale, M, o,
-        *q_strides, *k_strides, *v_strides, *o_strides,
-        HQ=nheads_q, HK=nheads_k,
+        q,
+        k,
+        v,
+        metadata.sm_scale,
+        M,
+        o,
+        *q_strides,
+        *k_strides,
+        *v_strides,
+        *o_strides,
+        HQ=nheads_q,
+        HK=nheads_k,
         N_CTX=metadata.max_seqlens_q,
         IS_CAUSAL=False,
         BLOCK_DMODEL=head_size,
