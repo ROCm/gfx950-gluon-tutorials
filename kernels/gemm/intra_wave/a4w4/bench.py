@@ -59,6 +59,7 @@ sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "scripts")
 )
 import graph_timer  # noqa: E402
+from mxfp4_inputs import FILL, randn_mxfp4  # noqa: E402
 
 # Map --version flag to subdirectory name. Each version directory exports a
 # `matmul(a_fp4, b_fp4, a_scales, b_scales)` callable from `matmul_kernel`.
@@ -108,11 +109,8 @@ def e8m0_to_f32(x):
     return x_fp32
 
 
-FILL = "uniform fp4 codes, e8m0 scales 2^-3..2^0"
-
-
 def generate_mxfp4_inputs(M, N, K):
-    """Generate random MXFP4 packed tensors and e8m0 scales.
+    """randn A (M, K) and B (N, K) quantized to MXFP4 (utils/mxfp4_inputs.py).
 
     Returns:
         a_fp4: (M, K//2) uint8 — packed MXFP4 activations
@@ -121,27 +119,8 @@ def generate_mxfp4_inputs(M, N, K):
         b_scales: (N, K//32) uint8 — e8m0 scales for B
     """
     torch.manual_seed(42)
-
-    # Generate random FP4 values packed in uint8
-    # Each uint8 = (high_nibble << 4) | low_nibble, nibble values 0-15
-    a_low = torch.randint(0, 16, (M, K // 2), dtype=torch.uint8)
-    a_high = torch.randint(0, 16, (M, K // 2), dtype=torch.uint8)
-    a_fp4 = (a_high << 4 | a_low).to(device=DEVICE)
-
-    b_low = torch.randint(0, 16, (N, K // 2), dtype=torch.uint8, device=DEVICE)
-    b_high = torch.randint(0, 16, (N, K // 2), dtype=torch.uint8, device=DEVICE)
-    b_fp4 = b_low | b_high << 4
-
-    # Generate e8m0 scales: values near 127 (=1.0 with bias 127)
-    # Range [124, 128) gives scales 2^(-3) to 2^(0)
-    M_pad = (M + 255) // 256 * 256
-    a_scales = torch.randint(
-        124, 128, (K // SCALE_GROUP_SIZE, M_pad), dtype=torch.uint8, device=DEVICE
-    ).T[:M]
-    b_scales = torch.randint(
-        124, 128, (K // SCALE_GROUP_SIZE, N), dtype=torch.uint8, device=DEVICE
-    ).T
-
+    a_fp4, a_scales = randn_mxfp4(M, K, DEVICE, pad_rows_to=256)
+    b_fp4, b_scales = randn_mxfp4(N, K, DEVICE)
     return a_fp4, b_fp4, a_scales, b_scales
 
 

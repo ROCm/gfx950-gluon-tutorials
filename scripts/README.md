@@ -320,7 +320,9 @@ Config: base
 Runs `rocprofv3` with Advanced Thread Trace (ATT) on a Python command, then automatically post-processes the trace with `process_json.py` to extract MFMA efficiency and timing breakdowns.
 
 The `kernel_iteration_range` in `att_matmul.json` picks the dispatch that is traced; ATT
-serializes that dispatch (not the others, unless `--att-serialize-all`). `run_perf_table.py` and
+serializes that dispatch (not the others, unless `--att-serialize-all`), so it runs after an idle
+gap, at a lower average power and a higher GFX clock than back to back: read its cycles, not its
+time ([`docs/benchmarking.md`](../docs/benchmarking.md) §5.7). `run_perf_table.py` and
 `collect_perf.py` write the config themselves and name a dispatch that follows a 1 s warm-up
 (`--att-warmup-s`), because the early dispatches of a run (the old default traced dispatch 15)
 fall inside the power-management start-up transient.

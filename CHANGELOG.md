@@ -17,7 +17,9 @@ the window's per-XCD clock, power, busy and power-limiter time from the firmware
 (MI350/MI355X), the conditions (fill, sets, GPU, power cap, clock settings, versions) and a
 pass/fail check per rule. `--rotating-buffer-size` is replaced by the set rule (`--sets`
 overrides it); the intra-wave a8w8/a4w4 `matmul()` and the attention wrapper take their output
-buffers, which used to be allocated per call and so did not rotate. It replaces `triton.testing.do_bench` (whose first-call estimate put
+buffers, which used to be allocated per call and so did not rotate. Every GEMM draws `randn`
+inputs; the a4w4 ones quantize them to MXFP4 (`kernels/gemm/utils/mxfp4_inputs.py`) instead of
+drawing uniform FP4 codes and scales. It replaces `triton.testing.do_bench` (whose first-call estimate put
 its timed runs in the start-up dip, 6-9% low here) and serialized `rocprofv3` timing of the last
 100 of 1000 dispatches (`AMD_SERIALIZE_KERNEL=3` changes the power state the kernel runs in).
 ATT now traces a dispatch after a 1 s warm-up instead of dispatch 15, and TFLOPS no longer come

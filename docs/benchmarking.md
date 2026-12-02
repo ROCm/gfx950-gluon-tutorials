@@ -51,9 +51,11 @@ experiments) and `--rocprof` (profiler mode, §2 rule 6).
 Two more choices follow the same reasoning:
 
 * **Input data.** A power-bound kernel's speed depends on how many bits toggle in its datapath:
-  zeros ran 23% faster than `randn` and uniform `[0, 1)` 3-5% faster (§5.6). The fp16/bf16 inputs
-  are `randn`, fp8 inputs are `randn` cast to e5m2, and the MXFP4 inputs are uniform FP4 codes
-  with e8m0 scales from 2^-3 to 2^0. The fill is part of every result.
+  zeros ran 23% faster than `randn` and uniform `[0, 1)` 3-5% faster (§5.6). Every GEMM draws
+  `randn`: fp16/bf16 as is, fp8 cast to e5m2, and MXFP4 quantized the OCP MX way (one e8m0 scale
+  per 32 values, e2m1 rounded to nearest even;
+  [`kernels/gemm/utils/mxfp4_inputs.py`](../kernels/gemm/utils/mxfp4_inputs.py)). The fill is
+  part of every result.
 * **No instruction-cache flush.** A flush only makes the code come from L2 again, while in a model
   the surrounding kernels usually evict it further, and it is one more kernel between dispatches.
   These kernels are small loops, so their code is not a factor.
@@ -198,9 +200,19 @@ Back to back, the same v9 kernel took 186.0 / 184.4 us (GPU A / B) with `randn` 
 
 ### 5.7 MFMA efficiency from ATT
 
-`rocprofv3 --att` traces the dispatch named by `kernel_iteration_range` and serializes that one
-dispatch. The perf-table scripts used to trace dispatch 15: a `do_bench` warm-up run 2.8 ms after
-the load started, in the dip (210-223 us against ~190 us later). They also took the TFLOPS column
+`rocprofv3 --att` traces the dispatch named by `kernel_iteration_range` and serializes it: "This
+service serializes all traced kernels, and optionally all non-traced kernels"
+([rocprofiler-sdk thread trace API](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/api-reference/rocprofiler-sdk_api/modules/thread_trace.html);
+`att-serialize-all` in
+[Using thread trace](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-thread-trace.html)
+extends it to the untraced ones). A traced dispatch starts after the queue has drained and is
+followed by an idle gap while the trace is read out, so it runs at a lower average power, and on
+a power-bound kernel at a higher GFX clock, than the same dispatch back to back. Its time is not
+the kernel's time under load; ATT is used here for the instruction schedule of the
+compute-bound GEMMs and attention kernels, read in cycles.
+
+The perf-table scripts used to trace dispatch 15: a `do_bench` warm-up run 2.8 ms after the load
+started, in the dip (210-223 us against ~190 us later). They also took the TFLOPS column
 from the `do_bench` run inside the ATT-profiled process (1283 TFLOPS against 1394 without the
 profiler). Now the TFLOPS come from a separate timing run, and the traced dispatch follows 1 s of
 back-to-back dispatches (`--att-warmup-s`).
