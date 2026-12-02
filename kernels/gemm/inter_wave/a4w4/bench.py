@@ -25,8 +25,7 @@
 """
 Benchmark + correctness driver for the 8-wave warp-pipeline MXFP4 (a4w4) GEMM.
 
-Mirrors kernels/gemm/inter_wave/a16w16/bench.py (same --K / --rocprof /
---rotating-buffer-size args + rocprof-rotating-tensor mode) with the MXFP4
+Mirrors kernels/gemm/inter_wave/a16w16/bench.py (same --K / --rocprof args and timing) with the MXFP4
 input generation and dequantized reference from the 4-wave kernels/gemm/a4w4/
 bench.py. --version selects the kernel subdir (v0=sliceMN(byte-scale), v1=combineBsc(transpose-scale)).
 """
@@ -42,6 +41,12 @@ import triton
 # Put the shared kernels/gemm/utils/ on the path so each version's
 # `from common import get_pids` resolves to the shared helper.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "utils"))
+# scripts/graph_timer.py: the tutorial's timing rules (docs/benchmarking.md).
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "scripts")
+)
+import graph_timer  # noqa: E402
+from mxfp4_inputs import FILL, randn_mxfp4  # noqa: E402
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
@@ -92,28 +97,13 @@ def e8m0_to_f32(x):
 
 
 def generate_mxfp4_inputs(M, N, K):
-    """Random MXFP4 packed tensors and e8m0 scales.
+    """randn A (M, K) and B (N, K) quantized to MXFP4 (utils/mxfp4_inputs.py).
 
     Returns a_fp4 (M,K//2), b_fp4 (N,K//2), a_scales (M,K//32), b_scales (N,K//32).
     """
     torch.manual_seed(42)
-
-    a_low = torch.randint(0, 16, (M, K // 2), dtype=torch.uint8)
-    a_high = torch.randint(0, 16, (M, K // 2), dtype=torch.uint8)
-    a_fp4 = (a_high << 4 | a_low).to(device=DEVICE)
-
-    b_low = torch.randint(0, 16, (N, K // 2), dtype=torch.uint8, device=DEVICE)
-    b_high = torch.randint(0, 16, (N, K // 2), dtype=torch.uint8, device=DEVICE)
-    b_fp4 = b_low | b_high << 4
-
-    M_pad = (M + 255) // 256 * 256
-    a_scales = torch.randint(
-        124, 128, (K // SCALE_GROUP_SIZE, M_pad), dtype=torch.uint8, device=DEVICE
-    ).T[:M]
-    b_scales = torch.randint(
-        124, 128, (K // SCALE_GROUP_SIZE, N), dtype=torch.uint8, device=DEVICE
-    ).T
-
+    a_fp4, a_scales = randn_mxfp4(M, K, DEVICE, pad_rows_to=256)
+    b_fp4, b_scales = randn_mxfp4(N, K, DEVICE)
     return a_fp4, b_fp4, a_scales, b_scales
 
 
@@ -176,16 +166,19 @@ def parse_args():
     parser.add_argument(
         "--rocprof",
         action="store_true",
-        help="Rocprof mode: run kernel 1000 times without do_bench. "
-        "Use with rocprofv3 --kernel-trace to measure timing externally.",
+        help="Profiler mode: instead of timing, issue --warmup-dispatches + --iters eager dispatches "
+        "back to back for an external profiler (rocprofv3 --pmc / --att / --kernel-trace).",
     )
     parser.add_argument(
-        "--rotating-buffer-size",
-        type=int,
-        default=512,
-        help="Total size (MB) of rotating tensors for rocprof mode. "
-        "Should exceed GPU cache (L2+MALL) size. (default: 512)",
+        "--iters", type=int, default=1000, help="profiler mode: dispatches after the warm-up"
     )
+    parser.add_argument(
+        "--warmup-dispatches",
+        type=int,
+        default=0,
+        help="profiler mode: dispatches before the --iters ones (see graph_timer.profile)",
+    )
+    graph_timer.add_timing_args(parser)
     return parser.parse_args()
 
 
@@ -208,52 +201,15 @@ def test_correctness(gemm_sizes):
             )
 
 
-def gen_rotating_tensors(M, N, K, rotating_buffer_size_mb=512):
-    """Allocate multiple copies of tensors to exceed GPU cache size."""
-    a_size = M * (K // 2)
-    b_size = (K // 2) * N
-    as_size = M * (K // 32)
-    bs_size = N * (K // 32)
-    c_size = M * N * 2  # bf16 output
-    total_size = a_size + b_size + as_size + bs_size + c_size
+def set_maker(M, N, K):
+    """One rotating set: MXFP4 a and b with their e8m0 scales, and the bf16 output."""
 
-    block_count = max(1, rotating_buffer_size_mb * 1024 * 1024 // total_size)
-
-    a_list, b_list, as_list, bs_list, c_list = [], [], [], [], []
-    for _ in range(block_count):
+    def make_set():
         a_fp4, b_fp4, a_scales, b_scales = generate_mxfp4_inputs(M, N, K)
-        a_list.append(a_fp4)
-        b_list.append(b_fp4)
-        as_list.append(a_scales)
-        bs_list.append(b_scales)
-        c_list.append(torch.empty((M, N), device=DEVICE, dtype=torch.bfloat16))
+        c = torch.empty((M, N), device=DEVICE, dtype=torch.bfloat16)
+        return dict(a=a_fp4, b=b_fp4, a_scales=a_scales, b_scales=b_scales, c=c)
 
-    return a_list, b_list, as_list, bs_list, c_list, block_count
-
-
-def run_rocprof_iterations(gemm_sizes, n_iters=1000, rotating_buffer_size_mb=512):
-    """Run kernel n_iters times with rotating tensors for cache-cold profiling."""
-    for M, N, K in gemm_sizes:
-        if K < MIN_K:
-            print(f"[inter_wave/a4w4] {M=} {N=} {K=}: SKIPPED (K < {MIN_K})")
-            continue
-        a_list, b_list, as_list, bs_list, c_list, block_count = gen_rotating_tensors(
-            M, N, K, rotating_buffer_size_mb
-        )
-        total_bytes = block_count * (
-            M * (K // 2) + (K // 2) * N + M * (K // 32) + N * (K // 32) + M * N * 2
-        )
-        print(
-            f"[inter_wave/a4w4] {M=} {N=} {K=}: "
-            f"rotating tensors: {block_count} copies, {total_bytes / 1024**2:.0f} MB"
-        )
-        matmul(a_list[0], b_list[0], as_list[0], bs_list[0], c_list[0])
-        torch.cuda.synchronize()
-        for i in range(n_iters):
-            idx = i % block_count
-            matmul(a_list[idx], b_list[idx], as_list[idx], bs_list[idx], c_list[idx])
-        torch.cuda.synchronize()
-        print(f"[inter_wave/a4w4] {M=} {N=} {K=}: {n_iters} iterations done")
+    return make_set
 
 
 def main():
@@ -271,41 +227,31 @@ def main():
 
     test_correctness(gemm_sizes)
 
-    if args.rocprof:
-        run_rocprof_iterations(gemm_sizes, rotating_buffer_size_mb=args.rotating_buffer_size)
-        return
+    protocol = graph_timer.protocol_from_args(args)
+    for M, N, K in gemm_sizes:
+        if K < MIN_K:
+            print(f"[inter_wave/a4w4] {M=} {N=} {K=}: SKIPPED (K < {MIN_K})")
+            continue
+        sets = graph_timer.make_sets(set_maker(M, N, K), fill=FILL, n=args.sets)
 
-    configs = [
-        triton.testing.Benchmark(
-            x_names=["M", "N", "K"],
-            x_vals=gemm_sizes,
-            line_arg="dtype",
-            line_vals=["mxfp4"],
-            line_names=["mxfp4"],
-            styles=[("green", "-")],
-            ylabel="TFLOPS",
-            plot_name="matmul-performance-inter_wave/a4w4",
-            args={},
-        )
-    ]
+        def launch(s):
+            matmul(s["a"], s["b"], s["a_scales"], s["b_scales"], s["c"])
 
-    @triton.testing.perf_report(configs)
-    def benchmark(M, N, K, dtype):
-        a_fp4, b_fp4, a_scales, b_scales = generate_mxfp4_inputs(M, N, K)
-        c_out = torch.empty((M, N), device=DEVICE, dtype=torch.bfloat16)
-        quantiles = [0.5, 0.2, 0.8]
-        ms, min_ms, max_ms = triton.testing.do_bench(
-            lambda: matmul(a_fp4, b_fp4, a_scales, b_scales, c_out),
-            quantiles=quantiles,
-        )
-
-        def perf(ms):
-            return 2 * M * N * K * 1e-12 / (ms * 1e-3)
-
-        return perf(ms), perf(max_ms), perf(min_ms)
-
-    print(f"\ninter_wave/a4w4 ({KERNEL_NAME}):")
-    benchmark.run(show_plots=False, print_data=True)
+        label = f"{KERNEL_NAME} {M}x{N}x{K} mxfp4"
+        if args.rocprof:
+            graph_timer.profile(sets, launch, args.warmup_dispatches, args.iters)
+            print(
+                f"[{label}] profiler mode: {args.warmup_dispatches} + {args.iters} dispatches "
+                f"over {len(sets)} rotating sets done"
+            )
+        else:
+            result = graph_timer.measure(
+                sets, launch, protocol, flops=2 * M * N * K, dtype="fp4", label=label
+            )
+            result.update(kernel=KERNEL_NAME, version=version_dir, M=M, N=N, K=K)
+            graph_timer.print_result(result, args.result_json)
+        sets = None  # free the sets before the next shape
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":
