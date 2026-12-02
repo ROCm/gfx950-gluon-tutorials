@@ -124,11 +124,10 @@ def load_kernel(args):
 
 
 def make_fp4_set(m, n, k, device):
-    a = torch.randint(0, 256, (m, k // 2), dtype=torch.uint8, device=device)
-    b = torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, device=device)
-    m_pad = (m + 255) // 256 * 256
-    a_scales = torch.randint(124, 128, (k // 32, m_pad), dtype=torch.uint8, device=device).T[:m]
-    b_scales = torch.randint(124, 128, (k // 32, n), dtype=torch.uint8, device=device).T
+    from mxfp4_inputs import randn_mxfp4  # kernels/gemm/utils, on sys.path after load_kernel
+
+    a, a_scales = randn_mxfp4(m, k, device, pad_rows_to=256)
+    b, b_scales = randn_mxfp4(n, k, device)
     c = torch.empty((m, n), dtype=torch.bfloat16, device=device)
     return a, b, a_scales, b_scales, c
 

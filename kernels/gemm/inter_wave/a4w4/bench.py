@@ -46,6 +46,7 @@ sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "scripts")
 )
 import graph_timer  # noqa: E402
+from mxfp4_inputs import FILL, randn_mxfp4  # noqa: E402
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
@@ -96,28 +97,13 @@ def e8m0_to_f32(x):
 
 
 def generate_mxfp4_inputs(M, N, K):
-    """Random MXFP4 packed tensors and e8m0 scales.
+    """randn A (M, K) and B (N, K) quantized to MXFP4 (utils/mxfp4_inputs.py).
 
     Returns a_fp4 (M,K//2), b_fp4 (N,K//2), a_scales (M,K//32), b_scales (N,K//32).
     """
     torch.manual_seed(42)
-
-    a_low = torch.randint(0, 16, (M, K // 2), dtype=torch.uint8)
-    a_high = torch.randint(0, 16, (M, K // 2), dtype=torch.uint8)
-    a_fp4 = (a_high << 4 | a_low).to(device=DEVICE)
-
-    b_low = torch.randint(0, 16, (N, K // 2), dtype=torch.uint8, device=DEVICE)
-    b_high = torch.randint(0, 16, (N, K // 2), dtype=torch.uint8, device=DEVICE)
-    b_fp4 = b_low | b_high << 4
-
-    M_pad = (M + 255) // 256 * 256
-    a_scales = torch.randint(
-        124, 128, (K // SCALE_GROUP_SIZE, M_pad), dtype=torch.uint8, device=DEVICE
-    ).T[:M]
-    b_scales = torch.randint(
-        124, 128, (K // SCALE_GROUP_SIZE, N), dtype=torch.uint8, device=DEVICE
-    ).T
-
+    a_fp4, a_scales = randn_mxfp4(M, K, DEVICE, pad_rows_to=256)
+    b_fp4, b_scales = randn_mxfp4(N, K, DEVICE)
     return a_fp4, b_fp4, a_scales, b_scales
 
 
@@ -246,9 +232,7 @@ def main():
         if K < MIN_K:
             print(f"[inter_wave/a4w4] {M=} {N=} {K=}: SKIPPED (K < {MIN_K})")
             continue
-        sets = graph_timer.make_sets(
-            set_maker(M, N, K), fill="uniform fp4 codes, e8m0 scales 2^-3..2^0", n=args.sets
-        )
+        sets = graph_timer.make_sets(set_maker(M, N, K), fill=FILL, n=args.sets)
 
         def launch(s):
             matmul(s["a"], s["b"], s["a_scales"], s["b_scales"], s["c"])
