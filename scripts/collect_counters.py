@@ -41,17 +41,18 @@ so no env var is needed:
 """
 
 import argparse
+import atexit
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 GIT_ROOT = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
 SCRIPTS_DIR = os.path.join(GIT_ROOT, "scripts")
 sys.path.insert(0, SCRIPTS_DIR)
 
 from run_counter_collection import (  # noqa: E402
-    clean_triton_cache,
     find_counter_csv,
     parse_counter_csv,
     write_counters_yaml,
@@ -70,7 +71,9 @@ def parse_args():
     p = argparse.ArgumentParser(description="Collect VMEM-latency counters for the 8-wave kernel")
     p.add_argument("--K", type=int, default=8192)
     p.add_argument("--dtype", default="fp16", choices=["fp16", "bf16"])
-    p.add_argument("--rotating-buffer-size", type=int, default=512)
+    p.add_argument(
+        "--sets", type=int, default=None, help="rotating sets (default: bench.py's rule)"
+    )
     p.add_argument("--counters", default=DEFAULT_COUNTERS, help="comma-separated counter list")
     return p.parse_args()
 
@@ -85,7 +88,11 @@ def main():
     print("AGPR alloc: 0,0 (baked into kernel via llvm_fn_attrs)")
     print("=" * 70)
 
-    clean_triton_cache()
+    # A fresh private Triton cache, so the kernel compiles with this run's settings and the shared
+    # ~/.triton/cache is left alone.
+    env = os.environ.copy()
+    env["TRITON_CACHE_DIR"] = tempfile.mkdtemp(prefix="collect_counters_triton_cache_")
+    atexit.register(shutil.rmtree, env["TRITON_CACHE_DIR"], True)
 
     counters_yaml = os.path.join(WORK_DIR, "counters.yaml")
     write_counters_yaml(counters, counters_yaml)
@@ -112,11 +119,9 @@ def main():
         str(args.K),
         "--dtype",
         args.dtype,
-        "--rotating-buffer-size",
-        str(args.rotating_buffer_size),
-    ]
+    ] + (["--sets", str(args.sets)] if args.sets else [])
     print(f"  rocprofv3 counters: {', '.join(counters)} ...")
-    proc = subprocess.run(cmd, cwd=WORK_DIR, capture_output=True, text=True)  # inherits env
+    proc = subprocess.run(cmd, cwd=WORK_DIR, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
         print("  FAILED:")
         for line in (proc.stdout + "\n" + proc.stderr).strip().splitlines()[-10:]:

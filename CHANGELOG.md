@@ -5,6 +5,41 @@ compiler / Triton evolution.
 
 ---
 
+## Unreleased — one timing method for every `bench.py`
+
+Every `bench.py`, `run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py` now times with
+[`scripts/graph_timer.py`](scripts/graph_timer.py), and every MI355X table in the kernel READMEs
+is re-measured with it. What the new method does, against the two ways the repository timed
+kernels before (why, with measurements: [`docs/benchmarking.md`](docs/benchmarking.md)):
+
+| | New method (`graph_timer.py`) | Old: `bench.py` (`triton.testing.do_bench`) | Old: published tables (`run_perf_table.py --rocprof`, `fa_kernel_time.py`) |
+|---|---|---|---|
+| Input data | `randn` for every GEMM; MXFP4 quantized from `randn` the OCP MX way ([`mxfp4_inputs.py`](kernels/gemm/utils/mxfp4_inputs.py)). A power-bound kernel's speed depends on its data: zeros run 23% faster than `randn`, uniform `[0, 1)` 3-5% faster | `randn` for a16w16; uniform random FP4 codes and scales for a4w4 | the same |
+| How dispatches are issued | a CUDA graph of ~20 ms of back-to-back dispatches, replayed with two replays queued: no host launch cost and no gap between dispatches | one Python launch per call, with a cache-clearing kernel and an event pair around each | one Python launch per dispatch with `AMD_SERIALIZE_KERNEL=3`: the host waits for each dispatch, so the GPU idles for the host's launch time before the next: ~25 us for a16w16 v9 (busy 88% of the time), ~137 us with the amdgcnas plugin, whose hook hashes its source files on every launch (busy 56%) |
+| What is timed | one CUDA event pair around all the replays of the window: window time / dispatches (a mean); ~0.1 s segments give the spread and drift | an event pair around each call, which also holds the ~5.6 us from the clearing kernel to the GEMM; median of the calls | each dispatch's kernel-trace duration; mean of the last 100 of 1000 |
+| Cold caches | rotating sets of every tensor the kernel touches, outputs included: `max(8, ceil(256 MiB / set) + 2)` sets, so every dispatch finds its data out of L2 and the 256 MiB MALL; no flush kernel | one set of inputs, a 256 MB zero-fill before every call; the output is allocated per call | rotating inputs, 512 MB in all (3 sets at a16w16 K=8192); the a8w8, a4w4 and attention outputs were allocated per call, so they did not rotate |
+| Dirty lines from setup | one 256 MiB read before timing writes them back | the zero-fill leaves 256 MB dirty before every call: the GEMM after it needs 4-6% more cycles | not handled |
+| Warm-up | 0.25 s of replays, then a 1 s window: past the start-up dip (~50 ms) and the slower steps a few kernels take until ~0.25 s; the GPU is at its power limit through the window | 25 ms and 100 ms, converted to call counts from a 5-call estimate that a one-time stall inflates: ~60 timed calls, 13-28 ms into the load, inside the start-up dip | 1 dispatch; the idle gaps keep the GPU below its power limit (~1025 W of 1400 W, ~2070 MHz instead of ~1620 MHz back to back) |
+| Profiler | none in the timed run, and the result checks it | none | the timed run is the profiled run |
+| ATT (MFMA efficiency) | the new method's own timed run (graph replay, rotating sets) under `rocprofv3 --att`, tracing the dispatch in the middle of the window, at ~1.65 GHz like the rest of the window. ATT serializes that dispatch (a ~0.1 ms idle gap before it), so read its cycle counts, not its time | — | dispatch 15, 2.8 ms into the load, in the start-up power transient at 1.1-1.3 GHz, on one input set already in cache: memory stalls barely show (a16w16 v9 98.3% in-loop, against 93.5-95% in the window); without `--rocprof` the TFLOPS came from the `do_bench` run inside the ATT-profiled process |
+| Clock and power | the window's per-XCD effective GFX clock, power, busy and power-limiter time from the firmware metrics table (MI350/MI355X); TFLOPS also as a percentage of the peak at that clock | not recorded | not recorded |
+| Conditions | input fill, sets, GPU (PCI address, serial number), power cap, clock settings, warm-up and window, versions, and a pass/fail check per rule, in every result (`RESULT` JSON line, `--result-json`) | not recorded | not recorded |
+| Triton cache | each run compiles into a private cache, and so does `occ.sh` | the user's cache | `run_perf_table.py` and `occ.sh` deleted `~/.triton/cache` |
+| a16w16 v9 `llir+amdgcnas`, 4096x4096x8192 fp16, one MI355X, 3 runs each | **183.0 us, 1502 TFLOPS** (runs 182.8, 183.4, 182.9) | 201.3 us, 1366 TFLOPS: -9.1% (runs 201.1, 197.7, 205.1) | 176.9 us, 1554 TFLOPS: +3.5% (runs 176.9, 176.9, 176.8) |
+
+`--rotating-buffer-size` is replaced by the set rule (`--sets` overrides it, for experiments, as
+`--warmup-s` and `--window-s` override the warm-up and window); the intra-wave a8w8/a4w4
+`matmul()` and the attention wrapper take their output buffers. `bench.py --timeline` with
+[`scripts/run_timeline.py`](scripts/run_timeline.py) shows the raw data behind the mean: every
+dispatch's time over a 2 s run from an idle GPU, from `rocprofv3 --kernel-trace`, plotted against
+time. `scripts/calc_kernel_time.py`, which averaged every dispatch of a kernel trace, is removed:
+`graph_timer.trace_window_stats` averages the measurement window's dispatches, and
+`run_timeline.py` shows them all.
+
+**The tables.** {TABLES_SUMMARY}
+
+---
+
 ## 2026-10-11 — `gfx950-tutorial-v3.1` for the MI300X (gfx942) kernels
 
 [`gfx950-tutorial-v3.1`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.1)

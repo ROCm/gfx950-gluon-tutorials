@@ -113,7 +113,7 @@ The 4-wave kernels use Triton's MFMA scheduler (in the pinned Triton; the kernel
 
 This tutorial assumes **ROCm ≥ 7.0**. The benchmarking and trace
 collection scripts (`scripts/run_perf_table.py`, `scripts/run_att.py`,
-`scripts/run_counter_collection.py`, `scripts/calc_kernel_time.py`) drive
+`scripts/run_counter_collection.py`, `scripts/run_timeline.py`) drive
 `rocprofv3` from the ROCm 7.0 line; in particular they pass `-f csv`
 where rocprofv3 7.0+ now defaults to a binary `.db` output, and
 `scripts/install_att_decoder.sh` fetches the ROCm 7.0-style

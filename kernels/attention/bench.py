@@ -24,9 +24,10 @@
 """Baseline benchmark for the FMHA (rotated 4-cluster) Gluon flash-attention
 kernel, ported from AMD-Triton/gluon-kernels (kernels/cdna4/fa).
 
-Mirrors the GEMM tutorial bench.py: correctness vs a torch reference, do_bench
-TFLOPS, a --rocprof iteration mode, and the out-of-tree plugin hooks so the same
-harness can later measure base / llir / llir+plugins configs.
+Mirrors the GEMM tutorial bench.py: correctness vs a torch reference, TFLOPS from the
+tutorial's timing protocol (scripts/graph_timer.py: graph replay of back-to-back dispatches
+over rotating inputs, a warm-up time, then a measurement window), a --rocprof profiler mode,
+and the out-of-tree plugin hooks so the same harness can measure base / llir / llir+plugins.
 """
 
 import argparse
@@ -59,10 +60,13 @@ if os.environ.get("TRITON_AMDGCNAS_PLUGIN"):
 
 # Ported FMHA kernel + shared helpers live alongside this file.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# scripts/graph_timer.py: the tutorial's timing rules (docs/benchmarking.md).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
 # Select the kernel implementation: FA_MODULE=fmha_v3 (default, eager rescale) or
 # fmha_v4 (lazy-rescale variant). Both expose run_gluon_attention.
 import importlib  # noqa: E402
 
+import graph_timer  # noqa: E402
 from common import (
     _check_output,
     compute_flops,
@@ -81,14 +85,17 @@ run_gluon_attention = importlib.import_module(_FA_MODULE).run_gluon_attention  #
 import inspect  # noqa: E402
 
 _SCALE_ON_Q_ARG = "scale_on_q" in inspect.signature(run_gluon_attention).parameters
+_LSE_ARG = "M" in inspect.signature(run_gluon_attention).parameters
 _SCALE_ON_Q = True
 
 
-def launch_attention(q, k, v, o, md):
-    if _SCALE_ON_Q_ARG:
-        run_gluon_attention(q, k, v, o, md, scale_on_q=_SCALE_ON_Q)
-    else:
-        run_gluon_attention(q, k, v, o, md)
+def launch_attention(q, k, v, o, md, lse=None):
+    """One dispatch. ``lse`` is the softmax-statistics buffer; without it the module allocates one
+    per call, which inside a CUDA graph makes every dispatch write the same buffer."""
+    kw = {"scale_on_q": _SCALE_ON_Q} if _SCALE_ON_Q_ARG else {}
+    if lse is not None and _LSE_ARG:
+        kw["M"] = lse
+    run_gluon_attention(q, k, v, o, md, **kw)
 
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
@@ -115,9 +122,12 @@ def parse_args():
     p.add_argument(
         "--rocprof",
         action="store_true",
-        help="run the kernel n_iters times (no do_bench); wrap with rocprofv3 --kernel-trace",
+        help="profiler mode: instead of timing, issue --warmup-dispatches + --iters dispatches "
+        "back to back for an external profiler (rocprofv3 --kernel-trace / --pmc / --att)",
     )
-    p.add_argument("--n-iters", type=int, default=1000)
+    p.add_argument(
+        "--iters", "--n-iters", dest="iters", type=int, default=1000, help="profiler mode"
+    )
     p.add_argument(
         "--prepared",
         action="store_true",
@@ -125,15 +135,12 @@ def parse_args():
         "instead of the JIT wrapper, removing per-dispatch Python argument binding",
     )
     p.add_argument(
-        "--n-warmup", type=int, default=10, help="prepared mode: unmeasured warmup dispatches"
-    )
-    p.add_argument(
-        "--rotating-sets",
+        "--warmup-dispatches",
+        "--n-warmup",
+        dest="warmup_dispatches",
         type=int,
         default=0,
-        help="rocprof mode: number of complete (q,k,v,o) sets cycled across dispatches so "
-        "consecutive dispatches read different memory. 0 (default) derives the count from "
-        "--rotating-buffer-size",
+        help="profiler mode: dispatches before --iters",
     )
     p.add_argument(
         "--scale-on-q",
@@ -143,14 +150,7 @@ def parse_args():
         help="1 (default) pre-scales Q before the loop so VEC1 does a sub; "
         "0 applies qk_scale per element inside VEC1 as an fma",
     )
-    p.add_argument(
-        "--rotating-buffer-size",
-        type=int,
-        default=512,
-        help="rocprof mode: total working set (MB) to spread across rotating sets, so it exceeds "
-        "the GPU cache (L2 + 256MB MALL) and dispatches see cold data. Matches the GEMM bench "
-        "default. Large FA shapes already exceed it with one set (default: 512)",
-    )
+    graph_timer.add_timing_args(p)
     return p.parse_args()
 
 
@@ -183,41 +183,37 @@ def test_correctness(B, HQ, HK, N_CTX, D, dtype, layout):
     return ok
 
 
-def rotating_set_count(args, torch_dtype, N_CTX):
-    """How many (q,k,v,o) sets to cycle so the loop's footprint exceeds the GPU cache.
+def attention_sets(args, torch_dtype, N_CTX):
+    """Rotating sets (graph_timer.make_sets picks the count): q, k, v from randn, the output o
+    and the softmax statistics, i.e. every tensor one dispatch touches."""
 
-    A single FA dispatch touches (2*HQ + 2*HK) * B * N_CTX * D elements (q,k,v,o). When
-    that already exceeds --rotating-buffer-size, one set is enough and rotation would only
-    waste memory; small shapes fit inside the 256MB MALL and stay warm across dispatches,
-    reporting a kernel time that no cold-start workload would ever see.
-    """
-    if args.rotating_sets > 0:
-        return args.rotating_sets
-    itemsize = torch.empty(0, dtype=torch_dtype).element_size()
-    per_set = (2 * args.hq + 2 * args.hk) * args.batch * N_CTX * args.d * itemsize
-    target = args.rotating_buffer_size * 1024 * 1024
-    return max(1, -(-target // max(1, per_set)))
+    def make_set():
+        q, k, v, o, md = make_inputs(
+            args.batch, args.hq, args.hk, N_CTX, args.d, torch_dtype, args.layout
+        )
+        lse = torch.empty((args.batch, args.hq, N_CTX), device=q.device, dtype=torch.float32)
+        return dict(q=q, k=k, v=v, o=o, md=md, lse=lse)
+
+    return graph_timer.make_sets(make_set, fill="randn", n=args.sets)
+
+
+def launch_set(s):
+    launch_attention(s["q"], s["k"], s["v"], s["o"], s["md"], s["lse"])
 
 
 def run_rocprof_iterations(args, torch_dtype, seqlens):
     for N_CTX in seqlens:
-        n_sets = rotating_set_count(args, torch_dtype, N_CTX)
-        sets = [
-            make_inputs(args.batch, args.hq, args.hk, N_CTX, args.d, torch_dtype, args.layout)
-            for _ in range(n_sets)
-        ]
-        q, k, v, o, md = sets[0]
-        launch_attention(q, k, v, o, md)  # warmup + autotune
-        torch.cuda.synchronize()
-        for i in range(args.n_iters):
-            q, k, v, o, md = sets[i % len(sets)]
-            launch_attention(q, k, v, o, md)
-        torch.cuda.synchronize()
-        print(f"[FMHA] N={N_CTX}: {args.n_iters} iterations done ({n_sets} rotating set(s))")
+        sets = attention_sets(args, torch_dtype, N_CTX)
+        # The correctness check compiled the kernel: dispatch W + 2 is the first after the warm-up.
+        graph_timer.profile(sets, launch_set, args.warmup_dispatches, args.iters)
+        print(
+            f"[FMHA] N={N_CTX}: {args.warmup_dispatches} + {args.iters} dispatches done "
+            f"({len(sets)} rotating set(s))"
+        )
 
 
-def make_prepared_kernel(N_CTX, args, torch_dtype, n_sets):
-    """Bind the FA specialization once, for ``n_sets`` rotating tensor sets.
+def make_prepared_kernel(N_CTX, args, torch_dtype):
+    """Bind the FA specialization once, for the rotating tensor sets of ``attention_sets``.
 
     Mirrors ``run_gluon_attention``'s launch, but hoists the argument binding and
     specialization lookup out of the dispatch loop (see ``scripts/prepared_kernel.py``).
@@ -233,17 +229,14 @@ def make_prepared_kernel(N_CTX, args, torch_dtype, n_sets):
     cfg = fa.get_gluon_cdna_autotune_configs()[0]
     BLOCK_M, BLOCK_N = cfg.kwargs["BLOCK_M"], cfg.kwargs["BLOCK_N"]
 
-    sets = [
-        make_inputs(args.batch, args.hq, args.hk, N_CTX, args.d, torch_dtype, args.layout)
-        for _ in range(n_sets)
-    ]
-    q0, k0, _, o0, md0 = sets[0]
+    sets = attention_sets(args, torch_dtype, N_CTX)
+    q0, k0, md0 = sets[0]["q"], sets[0]["k"], sets[0]["md"]
     batch, nheads_q, nheads_k, head_size = get_shape_from_layout(q0, k0, md0)
 
     runtime_argument_sets = []
-    for q, k, v, o, md in sets:
+    for st in sets.sets:
+        q, k, v, o, md, L = st["q"], st["k"], st["v"], st["o"], st["md"], st["lse"]
         strides = get_strides_from_layout(q, k, v, o, md)
-        L = torch.empty((batch, nheads_q, N_CTX), device=q.device, dtype=torch.float32)
         runtime_argument_sets.append(
             (q, k, v, md.sm_scale, L, o, *[s for grp in strides for s in grp])
         )
@@ -272,14 +265,12 @@ def make_prepared_kernel(N_CTX, args, torch_dtype, n_sets):
 
 
 def run_prepared_iterations(args, torch_dtype, seqlens):
-    """Prepared-launch rocprof mode: n_warmup unmeasured + n_iters measured dispatches."""
+    """Prepared-launch rocprof mode: --warmup-dispatches, then --iters dispatches."""
     for N_CTX in seqlens:
-        prepared, sets = make_prepared_kernel(
-            N_CTX, args, torch_dtype, rotating_set_count(args, torch_dtype, N_CTX)
-        )
+        prepared, sets = make_prepared_kernel(N_CTX, args, torch_dtype)
         # Validate the pre-bound launch against the ordinary launcher before timing it,
         # so a mis-bound argument list can never be reported as a fast kernel.
-        q, k, v, o, md = sets[0]
+        q, k, v, o, md = (sets[0][x] for x in ("q", "k", "v", "o", "md"))
         o_ref = torch.empty_like(o)
         launch_attention(q, k, v, o_ref, md)
         o.zero_()
@@ -293,14 +284,14 @@ def run_prepared_iterations(args, torch_dtype, seqlens):
         if not ok:
             sys.exit(1)
 
-        for i in range(args.n_warmup):
+        for i in range(args.warmup_dispatches):
             prepared(i)
         torch.cuda.synchronize()
-        for i in range(args.n_iters):
+        for i in range(args.iters):
             prepared(i)
         torch.cuda.synchronize()
         print(
-            f"[FMHA] N={N_CTX}: {args.n_warmup} warmup + {args.n_iters} prepared "
+            f"[FMHA] N={N_CTX}: {args.warmup_dispatches} warmup + {args.iters} prepared "
             f"dispatches done ({prepared.slots} rotating set(s))"
         )
 
@@ -327,40 +318,35 @@ def main():
             run_rocprof_iterations(args, torch_dtype, seqlens)
         return
 
-    # 3) do_bench TFLOPS sweep (non-causal).
-    configs = [
-        triton.testing.Benchmark(
-            x_names=["N_CTX"],
-            x_vals=seqlens,
-            line_arg="provider",
-            line_vals=["gluon"],
-            line_names=["non-causal"],
-            styles=[("blue", "-")],
-            ylabel="TFLOPS",
-            plot_name=(
-                f"fmha_v3-attn-B{args.batch}-HQ{args.hq}-HK{args.hk}"
-                f"-D{args.d}-{args.layout}-{args.dtype}"
-            ),
-            args={},
-        )
-    ]
-
-    @triton.testing.perf_report(configs)
-    def benchmark(N_CTX, provider):
-        q, k, v, o, md = make_inputs(
-            args.batch, args.hq, args.hk, N_CTX, args.d, torch_dtype, args.layout
-        )
-        fn = lambda: launch_attention(q, k, v, o, md)  # noqa: E731
-        fn()  # trigger autotune + warm compile before timing
-        torch.cuda.synchronize()
-        ms = triton.testing.do_bench(fn, warmup=25, rep=100, return_mode="median")
-        return compute_flops(args.batch, args.hq, N_CTX, N_CTX, args.d, False) / ms * 1e-9
-
+    # 3) Timing (non-causal): graph replay, warm-up, measurement window.
+    protocol = graph_timer.protocol_from_args(args)
     print(
-        f"\nFMHA rotated-4cluster attention | B={args.batch} HQ={args.hq} HK={args.hk} "
-        f"D={args.d} layout={args.layout} dtype={args.dtype} non-causal"
+        f"\nFMHA rotated-4cluster attention | module={_FA_MODULE} B={args.batch} HQ={args.hq} "
+        f"HK={args.hk} D={args.d} layout={args.layout} dtype={args.dtype} non-causal"
     )
-    benchmark.run(show_plots=False, print_data=True)
+    for N_CTX in seqlens:
+        sets = attention_sets(args, torch_dtype, N_CTX)
+        result = graph_timer.measure(
+            sets,
+            launch_set,
+            protocol,
+            flops=compute_flops(args.batch, args.hq, N_CTX, N_CTX, args.d, False),
+            dtype=args.dtype,
+            label=f"{_FA_MODULE} N={N_CTX}",
+        )
+        result.update(
+            kernel="gluon_attn_fwd",
+            module=_FA_MODULE,
+            batch=args.batch,
+            hq=args.hq,
+            hk=args.hk,
+            seqlen=N_CTX,
+            d=args.d,
+            layout=args.layout,
+        )
+        graph_timer.print_result(result, args.result_json)
+        sets = None  # free the sets
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":
