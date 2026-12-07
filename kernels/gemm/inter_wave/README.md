@@ -33,10 +33,10 @@ with rotating tensors (which carries the always-on warp-pipeline barrier, #10840
 ## 3. Running
 
 Run them with the shared `scripts/collect_perf.py` (from the repo root, no env vars). A timing
-pass measures TFLOPS with `bench.py`'s protocol ([`docs/benchmarking.md`](../../../docs/benchmarking.md);
-`--protocol sustained` for published numbers, `--rocprof` adds a kernel-trace cross-check), and
-a `--att` pass measures per-SIMD loop MFMA efficiency on a dispatch taken after a warm-up. Use
-`--skip-timing` / `--skip-att` to run just one.
+pass measures TFLOPS with `bench.py`'s timing ([`docs/benchmarking.md`](../../../docs/benchmarking.md);
+`--rocprof` adds a kernel-trace cross-check), and an ATT pass measures per-SIMD loop MFMA
+efficiency on the dispatch in the middle of that run's window (ATT serializes that dispatch, which
+raises its clock but not its cycle counts). `--skip-att` skips the ATT pass.
 
 ```bash
 python scripts/collect_perf.py --kernel a16w16 --K 8192  --dtype fp16

@@ -764,7 +764,7 @@ a warm-up, then a measurement window. The numbers in [§9](#9-results) and
 ```bash
 FA_MODULE=fmha_v4 DISABLE_LLVM_OPT=disable-machine-sink \
 LLVM_PASS_PLUGIN_PATH=$PWD/../../plugins/llir_scheduler/libLlirSched.so \
-python ../../scripts/fa_kernel_time.py --batch 32 --hq 8 --hk 8 --seqlen 8192 --protocol sustained
+python ../../scripts/fa_kernel_time.py --batch 32 --hq 8 --hk 8 --seqlen 8192
 ```
 
 ## 10. Where to go deeper

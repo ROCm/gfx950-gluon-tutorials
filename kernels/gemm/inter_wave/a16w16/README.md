@@ -156,7 +156,7 @@ via the two different scheduling models (wave-level ping-pong vs compiler interl
 # correctness + TFLOPS, docs/benchmarking.md protocol (from this kernel dir)
 python bench.py --K 8192 --dtype fp16
 
-# TFLOPS + MFMA efficiency (ATT, after a warm-up) + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a16w16 --K 8192 --dtype fp16
 
 # large K needs a bigger rotating buffer to stay cold (≥3 copies)

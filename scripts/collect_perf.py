@@ -28,13 +28,15 @@ Collect TFLOPS + MFMA efficiency for the 8-wave warp-pipeline (inter_wave) GEMM
 kernels using rocprof. One tool for all three inter_wave kernels; the 4-wave
 (intra_wave) kernels use scripts/run_perf_table.py instead.
 
-  * TFLOPS  — bench.py's timing protocol (scripts/graph_timer.py: graph replay of
-              back-to-back dispatches over rotating inputs, warm-up, measurement
+  * TFLOPS  — bench.py's timing (scripts/graph_timer.py: graph replay of
+              back-to-back dispatches over rotating inputs, 0.25 s warm-up, 1 s
               window; see docs/benchmarking.md). --rocprof adds a kernel-trace
               cross-check over the same window.
-  * MFMA eff — rocprofv3 --att via scripts/run_att.py on one dispatch taken after
-              --att-warmup-s of back-to-back dispatches, decoded by
-              scripts/process_json.py, then scaled x2 for 2 waves/SIMD.
+  * MFMA eff — rocprofv3 --att via scripts/run_att.py on one dispatch in the
+              middle of the timing's window (the same bench.py run, graph
+              replay), decoded by scripts/process_json.py, then scaled x2 for
+              2 waves/SIMD. ATT serializes that dispatch: read its cycles, not
+              its time.
   * VGPRs/spills — parsed from the kernel's .amdgcn in a private Triton cache.
 
 The inter_wave kernels schedule themselves via warp_pipeline_stage and run
@@ -45,7 +47,6 @@ Usage:
     python scripts/collect_perf.py --kernel a8w8 --K 16384
     python scripts/collect_perf.py --kernel a4w4 --version 1 --K 32768
     python scripts/collect_perf.py --kernel a16w16 --K 8192 --skip-att  # TFLOPS only
-    python scripts/collect_perf.py --kernel a16w16 --K 8192 --protocol sustained  # published
 """
 
 import argparse
@@ -60,7 +61,6 @@ sys.path.insert(0, SCRIPTS_DIR)
 
 import graph_timer  # noqa: E402
 from run_perf_table import (  # noqa: E402
-    ATT_WARMUP_S,
     clean_caches,
     parse_amdgcn_metadata,
     private_triton_env,
@@ -119,33 +119,13 @@ def parse_args():
         "--dtype", default="fp16", choices=["fp16", "bf16"], help="a16w16 only (default: fp16)"
     )
     p.add_argument("--version", type=int, default=0, help="version (a4w4 only): 0/1/2")
-    p.add_argument("--skip-timing", action="store_true", help="Skip the timing run (TFLOPS)")
     p.add_argument("--skip-att", action="store_true", help="Skip ATT (MFMA efficiency)")
     p.add_argument(
         "--rocprof",
         action="store_true",
         help="cross-check: a second timing run under rocprofv3 --kernel-trace (no serialization)",
     )
-    p.add_argument(
-        "--protocol",
-        choices=sorted(graph_timer.PROTOCOLS),
-        default=graph_timer.DEFAULT_PROTOCOL,
-        help="timing protocol: quick (1 s + 4 s) or sustained (60 s + 30 s). Default: %(default)s",
-    )
-    p.add_argument("--warmup-s", type=float, default=None, help="override the warm-up time")
-    p.add_argument("--window-s", type=float, default=None, help="override the window length")
-    p.add_argument(
-        "--sets",
-        type=int,
-        default=None,
-        help="override bench.py's rotating-set count (for experiments; default: its rule)",
-    )
-    p.add_argument(
-        "--att-warmup-s",
-        type=float,
-        default=ATT_WARMUP_S,
-        help="seconds of back-to-back dispatches before the ATT-traced one (default: %(default)s)",
-    )
+    graph_timer.add_window_args(p)
     args = p.parse_args()
     cfg = KERNELS[args.kernel]
     if cfg["versions"] is not None and args.version not in cfg["versions"]:
@@ -169,17 +149,6 @@ def resolve(args):
     return work_dir, kernel_name, dtype_label, tail
 
 
-def timing_cli(args):
-    cli = ["--protocol", args.protocol]
-    if args.sets is not None:
-        cli += ["--sets", str(args.sets)]
-    if args.warmup_s is not None:
-        cli += ["--warmup-s", str(args.warmup_s)]
-    if args.window_s is not None:
-        cli += ["--window-s", str(args.window_s)]
-    return cli
-
-
 def main():
     args = parse_args()
     work_dir, kernel_name, dtype_label, tail = resolve(args)
@@ -195,29 +164,29 @@ def main():
     clean_caches(work_dir)
     env, cache_dir = private_triton_env(os.environ)
     bench_args = ["--K", str(args.K), *tail]
-    timing, trace_us, mfma_eff_raw = None, None, None
+    mfma_eff_raw = None
     try:
-        if not args.skip_timing:
-            timing, trace_us = run_timing(
-                work_dir,
-                bench_args,
-                env,
-                timing_cli(args),
-                trace_kernel=kernel_name if args.rocprof else None,
-                trace_dir=os.path.join(work_dir, "rocprof_trace"),
-            )
+        # The timing always runs: it compiles the kernel (VGPRs) and places the ATT dispatch.
+        timing, trace_us = run_timing(
+            work_dir,
+            bench_args,
+            env,
+            graph_timer.window_cli(args),
+            trace_kernel=kernel_name if args.rocprof else None,
+            trace_dir=os.path.join(work_dir, "rocprof_trace"),
+        )
         if not args.skip_att:
             if timing is None:
-                print("  ATT skipped: it needs the timing run's dispatch time for its warm-up")
+                print("  ATT skipped: it needs the timing run to place the traced dispatch")
             else:
                 mfma_eff_raw = run_att_steady(
                     work_dir,
                     kernel_name,
                     bench_args,
                     env,
-                    timing["time_us"],
+                    timing,
                     cfg["att_type"],
-                    args.att_warmup_s,
+                    graph_timer.window_cli(args),
                 )
         vgprs, spills = parse_amdgcn_metadata(kernel_name, cache_dir)
     finally:
@@ -247,8 +216,8 @@ def main():
     if timing is not None:
         gpu = timing["gpu"]
         cond = (
-            f"{timing['time_us']:.2f} us/dispatch, protocol {timing['protocol']}, "
-            f"GPU {gpu['bdf']}"
+            f"{timing['time_us']:.2f} us/dispatch ({timing['warmup_s']:g} s + "
+            f"{timing['window_s']:g} s), GPU {gpu['bdf']}"
         )
         if timing["power_w"] is not None:
             cond += f", {timing['power_w']:.0f} W, {timing['clock_mhz']:.0f} MHz in the window"
