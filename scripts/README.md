@@ -5,11 +5,9 @@ Helper scripts for profiling and benchmarking the tutorial's Triton/Gluon kernel
 Every `bench.py` times its kernel by one set of rules, implemented in
 [`graph_timer.py`](graph_timer.py) and explained, with the measurements behind them, in
 [`docs/benchmarking.md`](../docs/benchmarking.md): a CUDA graph of back-to-back dispatches over
-rotating sets (inputs and outputs, enough to be cold) is replayed for a warm-up time and then a
-measurement window, and the mean time per dispatch is reported with TFLOPS, the percentage of
+rotating sets (inputs and outputs, enough to be cold) is replayed for a 0.25 s warm-up and then a
+1 s measurement window, and the mean time per dispatch is reported with TFLOPS, the percentage of
 the peak at the measured clock, the window's per-XCD clock and power, and a check per rule.
-`--protocol quick` (default, 1 s + 4 s) is for A/B work; `--protocol sustained` (60 s + 30 s) is
-the level a kernel holds indefinitely and is what published numbers should use.
 
 The first group drives the GEMM kernels; the second belongs to
 [`kernels/attention/`](../kernels/attention/README.md).
@@ -18,10 +16,10 @@ The first group drives the GEMM kernels; the second belongs to
 
 | script | what it does |
 |---|---|
-| [`graph_timer.py`](#graph_timerpy) | the timing protocol every `bench.py` uses (library) |
+| [`graph_timer.py`](#graph_timerpy) | the timing every `bench.py` uses (library) |
+| [`run_timeline.py`](#run_timelinepy) | timeline mode: every dispatch's time over a 2 s run from idle, from `rocprofv3 --kernel-trace`, plotted |
 | [`run_perf_table.py`](#run_perf_tablepy) | the 4-wave (`intra_wave`) perf table — TFLOPS, VGPRs, spills, MFMA efficiency, per compiler config |
 | [`collect_perf.py`](#collect_perfpy) | the 8-wave (`inter_wave`) equivalent — TFLOPS + ATT per-SIMD MFMA efficiency + VGPR/spill |
-| [`calc_kernel_time.py`](#calc_kernel_timepy) | kernel time from a `rocprofv3 --kernel-trace` CSV |
 | [`process_json.py`](#process_jsonpy) | MFMA efficiency (**per wave**) from a decoded ATT trace |
 | [`run_att.py`](#run_attpy) | drive `rocprofv3` ATT collection and decode |
 | [`run_counter_collection.py`](#run_counter_collectionpy) | hardware counter collection |
@@ -36,8 +34,8 @@ The first group drives the GEMM kernels; the second belongs to
 | script | what it does |
 |---|---|
 | **Measurement** | |
-| [`fa_kernel_time.py`](#fa_kernel_timepy) | the reported FA metric — `bench.py`'s timing protocol at the FA shape |
-| [`fly_kernel_time.py`](#fly_kernel_timepy) | times ROCm/FlyDSL under *our* protocol, so the two can share a table |
+| [`fa_kernel_time.py`](#fa_kernel_timepy) | the reported FA metric — `bench.py`'s timing at the FA shape |
+| [`fly_kernel_time.py`](#fly_kernel_timepy) | times ROCm/FlyDSL the way we time ours, so the two can share a table |
 | **Figures** | |
 | [`plot_fmha_summary.py`](#plot_fmha_summarypy) | regenerate the attention README's summary chart |
 
@@ -47,6 +45,7 @@ The tutorial's timing rules as a library ([`docs/benchmarking.md`](../docs/bench
 rules and the measurements behind them). A `bench.py` describes its kernel with two functions:
 
 ```python
+protocol = graph_timer.protocol_from_args(args)  # 0.25 s + 1 s, or --warmup-s/--window-s/--timeline
 sets = graph_timer.make_sets(lambda: dict(a=..., b=..., c=...), fill="randn")
 result = graph_timer.measure(sets, lambda s: matmul(s["a"], s["b"], s["c"]), protocol,
                              flops=2 * M * N * K, dtype="fp16", label=label)
@@ -55,16 +54,61 @@ graph_timer.print_result(result, args.result_json)
 
 `make_sets` allocates `max(8, ceil(256 MiB / set) + 2)` rotating sets, where a set is every tensor
 the kernel touches, outputs included. `measure` captures about 20 ms of back-to-back dispatches
-in a CUDA graph, reads 256 MiB to clear dirty lines, replays the graph for the warm-up time and
-then the window, and returns the mean time per dispatch from one event pair around the window,
+in a CUDA graph, reads 256 MiB to clear dirty lines, replays the graph for 0.25 s of warm-up and
+then a 1 s window, and returns the mean time per dispatch from one event pair around the window,
 TFLOPS and the percentage of the peak at the measured clock, the window's per-XCD clock, power,
 busy and power-limiter time (from the firmware metrics table on MI350/MI355X), the conditions,
 and a pass/fail check per rule. `profile()` is the `--rocprof` profiler mode, and
 `trace_window_stats()` reads a kernel trace over a result's window.
 
-Every `bench.py` takes `--protocol {quick,sustained}`, `--warmup-s`, `--window-s`, `--sets` and
+Every `bench.py` takes `--warmup-s`, `--window-s` and `--sets` (for experiments: they change the
+warm-up, the window and the set count, and the checks flag a warm-up shorter than 0.25 s) and
 `--result-json FILE` (one JSON line per result); each result is also printed as a `RESULT {...}`
-line for scripts.
+line for scripts. `add_window_args()` and `window_cli()` give a script that runs a `bench.py` the
+same three options and pass them on. `--timeline [SECONDS]` runs `timeline()` instead of `measure()`: see
+[`run_timeline.py`](#run_timelinepy).
+
+## run_timeline.py
+
+Timeline mode: the raw data behind a kernel-time number. `measure()` reports one mean over a
+window after a warm-up; `bench.py --timeline` instead replays the same graph over the same sets
+from an idle GPU (1 s idle first) for about 2 s, with no CUDA event (the graph and the replay
+count are sized from the host clock, every replay is queued at once, and one synchronize ends
+the run). `run_timeline.py run` runs that under `rocprofv3 --kernel-trace`, selects the run's
+dispatches from the trace by the run's start and end on the trace's clock (`CLOCK_BOOTTIME`,
+`graph_timer.trace_clock_ns`), and writes:
+
+* `<out>/<name>.csv`: one row per dispatch, `start_ms` (since the run's first dispatch),
+  `duration_us`, `gap_us` (since the previous dispatch ended), `kernel`, `start_ns`, `end_ns`;
+* `<out>/<name>.json`: the bench's `TIMELINE` record (sets, graph, GPU, the run's average clock
+  and power from the firmware table) and a summary (first, largest and settled dispatch time);
+* `<out>/<name>_pm.csv` (unless `--no-pm`): every 1 ms firmware metrics table from just before
+  to just after the run (`graph_timer.PmSampler`, MI350/MI355X): each tick's GFX clock (mean,
+  lowest and highest XCD), clock limit, power, busy and power-limiter time, on the trace's time
+  axis;
+* `<out>/<name>.png`: dispatch time against time, on a linear and a log time axis, with the
+  clock and power under it when `_pm.csv` exists (each moved by the delay with which the
+  firmware publishes it: ~1 ms for the clock, ~0.5 ms for power, estimated per run).
+
+```bash
+# one kernel: --cwd is the bench.py's directory, everything after -- is its command line
+python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 --name a16w16_v9 \
+    -- python bench.py --version 9 --K 8192 --dtype fp16
+# a config that needs an environment variable: set it for the whole command
+TRITON_AMDGCNAS_PLUGIN=1 python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a8w8 \
+    --name a8w8_amdgcnas -- python bench.py --K 16384
+# several runs on one plot (up to 8): relative to each run's last-0.5 s median, or --absolute;
+# --until 0.5 shows only the first 0.5 s
+python scripts/run_timeline.py plot timeline/a16w16_v9.csv timeline/a8w8_amdgcnas.csv \
+    -o timeline/all.png
+```
+
+Options of `run`: `--seconds` (run length, default 2), `--out` (default `timeline/`), `--label`,
+`--no-pm` (kernel times only, no firmware polling thread), `--keep-trace`. `plot --overlay` draws
+one run's dispatch time, clock and power on one axis, each as the change from its settled level,
+in the time windows given by `--windows A:B ...` (ms from the run's start). The times are kernel-trace times with a profiler attached; report the timed
+run's number and use the timeline for its shape: where the start-up transient ends, how far
+single dispatches scatter, whether the level drifts.
 
 ## collect_perf.py
 
@@ -74,8 +118,8 @@ instead.
 
 - **TFLOPS** — `bench.py`'s timing (above); `--rocprof` adds a second timing run under
   `rocprofv3 --kernel-trace` (no serialization) as a cross-check.
-- **MFMA efficiency** — `rocprofv3 --att` via [`run_att.py`](#run_attpy) on one dispatch taken
-  after `--att-warmup-s` (default 1 s) of back-to-back dispatches, decoded by
+- **MFMA efficiency** — `rocprofv3 --att` via [`run_att.py`](#run_attpy) on one dispatch in the
+  middle of the timing's window (the same `bench.py` timed run, graph replay), decoded by
   [`process_json.py`](#process_jsonpy), then **scaled x2** for 2 waves/SIMD so the reported
   figure is per-SIMD (see [`docs/mfma_efficiency.md`](../docs/mfma_efficiency.md)).
 - **VGPR / spills** from the kernel the run compiled into a private Triton cache (the user's
@@ -87,13 +131,11 @@ Run from the repo root, with no compiler-plugin env vars set:
 python scripts/collect_perf.py --kernel a16w16 --K 8192  --dtype fp16
 python scripts/collect_perf.py --kernel a8w8   --K 16384
 python scripts/collect_perf.py --kernel a4w4   --version 1 --K 32768
-# published numbers: the sustained protocol (60 s warm-up + 30 s window)
-python scripts/collect_perf.py --kernel a16w16 --K 8192 --dtype fp16 --protocol sustained
 ```
 
-Options: `--kernel {a16w16,a8w8,a4w4}`, `--M/--N/--K`, `--version`, `--protocol`,
-`--warmup-s`, `--window-s`, `--sets` (override the rotating-set count),
-`--att-warmup-s`, `--rocprof`, `--skip-timing`, `--skip-att`.
+Options: `--kernel {a16w16,a8w8,a4w4}`, `--M/--N/--K`, `--version`,
+`--warmup-s`, `--window-s`, `--sets` (for experiments),
+`--rocprof`, `--skip-att`.
 
 ## occ.sh
 
@@ -160,11 +202,12 @@ The default `0.1.6` release is the version this tutorial is tested against.
 
 Runs `bench.py` across kernel versions and scheduler configs, collecting TFLOPS, VGPR count,
 spills, and MFMA efficiency, then prints a markdown performance table and the conditions each row
-was measured under (us/dispatch, protocol, GPU, power cap, window power and clock).
+was measured under (us/dispatch, warm-up and window, GPU, power cap, window power and clock).
 
-Per row: a timing run (`bench.py`'s protocol); an ATT run whose traced dispatch follows
-`--att-warmup-s` of back-to-back dispatches, so the MFMA efficiency describes the kernel in the
-same state as the TFLOPS; VGPRs and spills from the kernel that run compiled. Each row compiles
+Per row: a timing run (`bench.py`'s timing); an ATT run of the same timed `bench.py` command that
+traces the dispatch in the middle of its window (ATT serializes that dispatch, so it runs at a
+slightly higher clock than back to back: its cycle counts are what the MFMA efficiency uses, not
+its time); VGPRs and spills from the kernel that run compiled. Each row compiles
 into a fresh private Triton cache (`TRITON_CACHE_DIR` in the subprocess environment): the configs
 differ only in compile-time hooks that Triton's cache key does not see, and the user's own cache
 is left alone.
@@ -182,8 +225,8 @@ python scripts/run_perf_table.py --kernel a16w16 --versions 5 6 7 8 --configs ba
 # a8w8 kernel (run from anywhere):
 python scripts/run_perf_table.py --kernel a8w8 --configs llir+amdgcnas --K 8192
 
-# Published numbers: the sustained protocol, plus a kernel-trace cross-check of every row:
-python scripts/run_perf_table.py --kernel a16w16 --versions 9 --configs llir+amdgcnas --K 8192 --dtype bf16 --protocol sustained --rocprof
+# with a kernel-trace cross-check of every row:
+python scripts/run_perf_table.py --kernel a16w16 --versions 9 --configs llir+amdgcnas --K 8192 --dtype bf16 --rocprof
 ```
 
 ### Options
@@ -195,10 +238,9 @@ python scripts/run_perf_table.py --kernel a16w16 --versions 9 --configs llir+amd
 | `--configs` | `base llir llir+amdgcnas` | Scheduler configs to test |
 | `--K` | `4096` | K dimension for the GEMM problem |
 | `--dtype` | `fp16` | Data type (`fp16` or `bf16`, ignored for a8w8) |
-| `--protocol` | `quick` | `quick` (1 s warm-up + 4 s window) or `sustained` (60 s + 30 s) |
-| `--warmup-s` / `--window-s` | protocol's | Override the warm-up time / window length |
+| `--warmup-s` / `--window-s` | `0.25` / `1` | Warm-up and window (change them only for experiments) |
+| `--sets` | the rule | Override the rotating-set count (for experiments) |
 | `--rocprof` | off | Also time the window with `rocprofv3 --kernel-trace` (no serialization) and add a "Trace TF" column |
-| `--att-warmup-s` | `1.0` | Seconds of back-to-back dispatches before the ATT-traced one |
 | `--skip-att` | off | Skip the ATT run (no MFMA efficiency) |
 | `--allow-unreported` | off | Run (version, config) pairs without a published number |
 
@@ -245,7 +287,7 @@ Config: base
 | v6_loop_unroll       |   1022 |   444 |      0 |    59.50% |
 ...
 Measured under:
-  v5_local_prefetch: 274.61 us/dispatch, protocol quick, GPU 0000:xx:00.0 (cap 1400 W), 1400 W, 1702 MHz in the window
+  v5_local_prefetch: 274.61 us/dispatch (0.25 s + 1 s), GPU 0000:xx:00.0 (cap 1400 W), 1400 W, 1702 MHz in the window
 ```
 
 If a run fails (e.g. an assertion in the scheduler), the row shows `FAIL` for the affected columns.
@@ -254,9 +296,11 @@ If a run fails (e.g. an assertion in the scheduler), the row shows `FAIL` for th
 
 `bench.py --rocprof` is the profiler mode: it skips the timing and issues `--warmup-dispatches`
 (default 0) + `--iters` (default 1000) dispatches back to back over the rotating sets, for
-`rocprofv3 --pmc` or `--att`. With the correctness check in front, the first dispatch after the
-warm-up is dispatch number `--warmup-dispatches + 2` of the kernel, which is the
-`kernel_iteration_range` an ATT config names to trace a dispatch in the back-to-back state.
+`rocprofv3 --pmc`, `--kernel-trace` or `--att`. With the correctness check in front, the first
+dispatch after the warm-up is dispatch number `--warmup-dispatches + 2` of the kernel
+(`+ 1` in `kernels/gemm/gfx942`, which has no check in this mode). `run_perf_table.py` and
+`collect_perf.py` take their thread trace in the timed run itself; by hand, this mode with about
+1 s of warm-up dispatches reaches the same back-to-back state (see [`run_att.py`](#run_attpy)).
 Do not set `AMD_SERIALIZE_KERNEL`: it puts a host round trip before every dispatch and changes the
 power state the kernel runs in ([`docs/benchmarking.md`](../docs/benchmarking.md)).
 
@@ -319,13 +363,24 @@ Config: base
 
 Runs `rocprofv3` with Advanced Thread Trace (ATT) on a Python command, then automatically post-processes the trace with `process_json.py` to extract MFMA efficiency and timing breakdowns.
 
-The `kernel_iteration_range` in `att_matmul.json` picks the dispatch that is traced; ATT
-serializes that dispatch (not the others, unless `--att-serialize-all`), so it runs after an idle
-gap, at a lower average power and a higher GFX clock than back to back: read its cycles, not its
-time ([`docs/benchmarking.md`](../docs/benchmarking.md) §5.7). `run_perf_table.py` and
-`collect_perf.py` write the config themselves and name a dispatch that follows a 1 s warm-up
-(`--att-warmup-s`), because the early dispatches of a run (the old default traced dispatch 15)
-fall inside the power-management start-up transient.
+> [!NOTE]
+> **`--att` serializes the traced dispatch**, so the trace is not exactly the kernel running back
+> to back: the dispatch starts on a drained queue and is followed by an idle gap while the trace is
+> read out, so on a power-bound kernel the GFX clock is higher than back to back and the traced
+> dispatch's time is not the kernel's time under load. For a compute-bound kernel where the
+> question is the cycle-by-cycle schedule (MFMA efficiency, cycles per iteration, stalls), the
+> difference can be ignored. Take the time from `bench.py`'s timing run, never from an ATT run
+> ([`docs/benchmarking.md`](../docs/benchmarking.md) §5.7).
+
+The `kernel_iteration_range` in `att_matmul.json` picks the dispatch that is traced (the others
+are not serialized unless `--att-serialize-all`). `run_perf_table.py` and `collect_perf.py` write
+the config themselves and run the same `bench.py` command as the timing, so the trace is taken in
+the new method's own run: `graph_timer.att_dispatch(result)` turns the timing run's RESULT
+(dispatch time, dispatches before the warm-up) into the number of the dispatch in the middle of
+the window. To trace a kernel yourself, do the same: time it once, then run the identical command
+under `rocprofv3 --att` with that dispatch number. The early dispatches of a run (the old default
+traced dispatch 15) fall inside the power-management start-up transient, at ~1.2 GHz instead of
+~1.65 GHz, which hides memory stalls (`docs/benchmarking.md` §5.7).
 
 If `rocprofv3` fails with `AMDKFD_IOC_CREATE_QUEUE failed: Invalid argument`, the
 rocprofiler-sdk (1.4 and later) is creating its thread-trace queue through KFD on a driver too old
@@ -382,51 +437,6 @@ Analyzes ATT trace output (`code.json` and wave timing files) to compute loop ti
 python scripts/process_json.py path/to/ui_output_dir
 ```
 
-## calc_kernel_time.py
-
-Calculates average kernel execution time from a rocprofv3 kernel trace CSV file. It averages
-every matching dispatch, including the start-up transient at the beginning of a run; for a
-kernel's performance use `bench.py`'s timing, or `run_perf_table.py --rocprof`, which takes the
-trace's dispatches inside the measurement window only.
-
-### Usage
-
-```bash
-python scripts/calc_kernel_time.py <csv_file> <kernel_name> [--unit ns|us|ms]
-```
-
-### Options
-
-| Argument | Description |
-|----------|-------------|
-| `csv_file` | Path to the kernel trace CSV file generated by `rocprofv3 --kernel-trace` |
-| `kernel_name` | Kernel name to filter (substring match) |
-| `--unit` | Time unit for output: `ns`, `us` (default), or `ms` |
-
-### Example
-
-```bash
-# Collect kernel trace (-f csv is required: rocprofv3 on ROCm 7.0+
-# defaults to a binary format that calc_kernel_time.py cannot read).
-rocprofv3 --kernel-trace -f csv -d out -- python bench.py --version 8 --K 8192 --dtype fp16 --rocprof
-
-# Calculate average kernel time
-python scripts/calc_kernel_time.py out/kernel_trace.csv matmul_kernel
-```
-
-### Output
-
-```
-Kernel : matmul_kernel
-File   : out/kernel_trace.csv
-Matches: 1000
-Avg    : 245.67 us
-Min    : 243.12 us
-Max    : 248.91 us
-```
-
-To convert to TFLOPS: `TFLOPS = 2 × M × N × K / (time_in_seconds × 10^12)`
-
 ---
 
 # Attention scripts
@@ -438,14 +448,14 @@ them want that section's environment in front of them — the llirSched plugin a
 ## fa_kernel_time.py
 
 The reported FA throughput metric, and the counterpart of `run_perf_table.py` on the GEMM side:
-`kernels/attention/bench.py`'s timing protocol (graph replay of back-to-back dispatches over
-rotating (q, k, v, o) sets, warm-up, measurement window; [`docs/benchmarking.md`](../docs/benchmarking.md))
+`kernels/attention/bench.py`'s timing (graph replay of back-to-back dispatches over rotating
+(q, k, v, o) sets, 0.25 s warm-up, 1 s window; [`docs/benchmarking.md`](../docs/benchmarking.md))
 at the FA shape, with the FA FLOP count. `--kernel-trace` adds a second run under
 `rocprofv3 --kernel-trace` and its mean kernel duration over the window, as a cross-check.
 
 ```bash
 FA_MODULE=fmha_v4 python scripts/fa_kernel_time.py \
-  --batch 32 --seqlen 8192 --hq 8 --hk 8 --d 128 --protocol sustained
+  --batch 32 --seqlen 8192 --hq 8 --hk 8 --d 128
 ```
 
 | Flag | Default | Description |
@@ -453,25 +463,25 @@ FA_MODULE=fmha_v4 python scripts/fa_kernel_time.py \
 | `--batch` / `--seqlen` / `--hq` / `--hk` / `--d` | `1 / 16320 / 64 / 64 / 128` | problem shape; `--hq != --hk` is GQA/MQA |
 | `--dtype` | `bf16` | `bf16` or `fp16` |
 | `--layout` | `bhsd` | `bhsd` or `bshd` |
-| `--protocol` | `quick` | `quick` (1 s + 4 s) or `sustained` (60 s + 30 s); `--warmup-s` / `--window-s` override |
+| `--warmup-s` / `--window-s` | `0.25` / `1` | warm-up and window (change them only for experiments) |
 | `--scale-on-q` | `1` | `0` applies `qk_scale` per element inside VEC1 instead of pre-scaling Q |
 | `--sets` | rule | override `bench.py`'s rotating-set count (for experiments) |
 | `--kernel-trace` | off | add a second run under the kernel trace and its mean over the window (no serialization) |
 
 ## fly_kernel_time.py
 
-Times ROCm/FlyDSL's `flash_attn_dualwave_swp` under *this* repo's protocol, which is the only
-reason its numbers can share a table with ours. FlyDSL's own benchmark averages a shallower
+Times ROCm/FlyDSL's `flash_attn_dualwave_swp` the way this repo times its own kernels, which is
+the only reason its numbers can share a table with ours. FlyDSL's own benchmark averages a shallower
 window, which leaves the kernel in its thermal transient: six consecutive runs of one config
 measured 1236.9, 1242.8, 1165.9, 1167.7, 1159.3 and 1157.5 TFLOPS. Same warm-up and window
-(`--protocol`), same rotating-set rule, no serialization; FlyDSL's launcher is not known to be
+(0.25 s + 1 s), same rotating-set rule, no serialization; FlyDSL's launcher is not known to be
 capturable in a CUDA graph, so the dispatches are issued eagerly and the result is the mean
 `rocprofv3 --kernel-trace` duration of the dispatches inside the window. Checks the output
 against `scaled_dot_product_attention` before timing.
 
 ```bash
 FLYDSL_ROOT=/path/to/FlyDSL python scripts/fly_kernel_time.py \
-  --batch 32 --seqlen 8192 --hq 8 --d 128 --protocol sustained
+  --batch 32 --seqlen 8192 --hq 8 --d 128
 ```
 
 Needs a [ROCm/FlyDSL](https://github.com/ROCm/FlyDSL) checkout (`pip install -e .` per its own

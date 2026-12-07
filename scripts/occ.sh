@@ -26,7 +26,11 @@
 
 ## $1: input script that contains one kernel
 
-rm -rf "${TRITON_CACHE_DIR:-$HOME/.triton/cache}"/
+# A fresh private Triton cache, so the kernel compiles (and dumps its IR) without deleting the
+# user's cache.
+TRITON_CACHE_DIR=$(mktemp -d)
+export TRITON_CACHE_DIR
+trap 'rm -rf "$TRITON_CACHE_DIR"' EXIT
 
 export MLIR_ENABLE_DUMP=1
 export AMDGCN_ENABLE_DUMP=1
@@ -66,8 +70,8 @@ $1 > output.mlir 2>&1
 LDS_line=$(sed -n '/ttg\.shared\ /p' output.mlir | tail -n 1 | grep -o 'ttg.shared = [0-9]*')
 numWarps_line=$(sed -n '/ttg\.num-warps/p' output.mlir | tail -n 1 | grep -o 'ttg.num-warps. = [0-9]*')
 
-LDS=${LDS_line##*=}
-num_warps=${numWarps_line##*=}
+LDS=${LDS_line##*= }
+num_warps=${numWarps_line##*= }
 echo "LDS: $LDS, num_warps: $num_warps"
 
 VGPRs=$(sed -n '/vgpr_count/p' output.mlir | tail -n 1 | awk '{print $2}')
@@ -85,8 +89,11 @@ for _v in LDS num_warps VGPRs; do
     fi
 done
 
-occLDSPerCU=$((LDS_SIZE/LDS))
 occVgprPerCU=$(get_occ_per_CU $VGPRs)
+occLDSPerCU=$occVgprPerCU  # a kernel without LDS is not limited by it
+if [ "$LDS" -gt 0 ]; then
+    occLDSPerCU=$((LDS_SIZE/LDS))
+fi
 occPerCU=$occVgprPerCU
 if [ $occLDSPerCU -lt $occVgprPerCU ];then
     occPerCU=$occLDSPerCU

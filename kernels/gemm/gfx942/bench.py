@@ -38,12 +38,11 @@ relative to the peak output magnitude.
 
 MI300X caveat: sustained MFMA drives the part into its 750 W cap and the clock
 drops from ~2.03 GHz to ~1.52 GHz, so absolute TFLOPS depend heavily on how long
-the benchmark has been running.  Timing therefore uses the tutorial's protocol
+the benchmark has been running.  Timing therefore uses the tutorial's rules
 (scripts/graph_timer.py): graph replay of back-to-back dispatches over rotating
-inputs, a warm-up time, then a measurement window (--protocol quick: 1 s + 4 s;
-sustained: 60 s + 30 s).  `--show-clock` samples rocm-smi so the number can be read
-against the clock that produced it, and the torch/hipBLASLt column is measured
-under the same protocol as a same-conditions reference.
+inputs, a 0.25 s warm-up, then a 1 s measurement window.  `--show-clock` samples
+rocm-smi so the number can be read against the clock that produced it, and the
+torch/hipBLASLt column is measured the same way as a same-conditions reference.
 """
 
 import argparse
@@ -264,8 +263,8 @@ def run_bench(mods, dtypes, sizes, reps, with_torch, show_clock, protocol, n_set
                 row += f" {clk if clk else '?':>6}"
             rows.append(row)
     print(
-        f"\nTFLOPS, median of {reps} timing(s), protocol {protocol.name} "
-        f"({protocol.warmup_s:g} s warm-up + {protocol.window_s:g} s window)   "
+        f"\nTFLOPS, median of {reps} timing(s), "
+        f"{protocol.warmup_s:g} s warm-up + {protocol.window_s:g} s window   "
         "(correctness vs fp32 shown as ok/BAD)"
     )
     print(hdr)
@@ -289,7 +288,7 @@ def run_sweep_gm(mods, dtype, sizes, gms, reps, protocol, n_sets, result_json):
         print(
             f"\n{M}x{N}x{K} {dtype}  grid={grid} workgroups, "
             f"{per_xcd:.1f} per XCD over {any_mod.NUM_XCDS} XCDs  "
-            f"(median of {reps}, protocol {protocol.name})"
+            f"(median of {reps}, {protocol.warmup_s:g} s + {protocol.window_s:g} s)"
         )
         hdr = f"{'GM':>4} {'f(GM)':>6}"
         for n in names:
@@ -359,7 +358,7 @@ def main():
         help="Triton schedule_hint for the kernels that take one (intra_wave; its default is "
         '"mfma-schedule", "" turns the MFMA scheduler off)',
     )
-    graph_timer.add_timing_args(p)
+    graph_timer.add_timing_args(p, timeline=False)
     args = p.parse_args()
     protocol = graph_timer.protocol_from_args(args)
 

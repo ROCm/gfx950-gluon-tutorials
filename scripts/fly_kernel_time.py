@@ -23,19 +23,18 @@
 # THE SOFTWARE.
 ##############################################################################
 
-"""Time ROCm/FlyDSL's flash attention with the protocol `fa_kernel_time.py` uses.
+"""Time ROCm/FlyDSL's flash attention the way `fa_kernel_time.py` times ours.
 
 The comparison in `kernels/attention/README.md` §8 is only meaningful if both sides are
 measured the same way, and the default FlyDSL benchmark is not: a shallower averaging
-window leaves the kernel in its thermal transient, so the reported number depends on how
-hot the die was when the run started. Six consecutive runs of one config measured 1236.9,
-1242.8, 1165.9, 1167.7, 1159.3 and 1157.5 TFLOPS. This script instead uses the tutorial's
-protocol (`scripts/graph_timer.py`, `docs/benchmarking.md`): back-to-back dispatches over
-rotating inputs for a warm-up time, then a measurement window, quick (1 s + 4 s) or
-sustained (60 s + 30 s). FlyDSL's launcher is not known to be capturable in a CUDA graph, so
-the dispatches are issued eagerly (at ~ms per FA dispatch the launch is hidden by the queue)
-and timed by `rocprofv3 --kernel-trace`, without serialization: the result is the median
-kernel time of the dispatches that start inside the window.
+window leaves the kernel in its start-up transient, so the reported number depends on the
+state the GPU was in when the run started. This script uses the tutorial's rules
+(`scripts/graph_timer.py`, `docs/benchmarking.md`): back-to-back dispatches over rotating
+inputs for a 0.25 s warm-up, then a 1 s window. FlyDSL's launcher is not known to be
+capturable in a CUDA graph, so the dispatches are issued eagerly (at ~ms per FA dispatch the
+launch is hidden by the queue) and timed by `rocprofv3 --kernel-trace`, without
+serialization: the result is the mean kernel time of the dispatches that start inside the
+window.
 
 Needs a FlyDSL checkout; pass `--flydsl-root` or set `FLYDSL_ROOT`. Numbers in the README
 were taken at ROCm/FlyDSL `63eb891` (v0.2.4-26-g63eb891).
@@ -70,9 +69,6 @@ def parse_args():
     p.add_argument("--d", type=int, default=128)
     p.add_argument("--seqlen", type=int, default=16384)
     p.add_argument("--dtype", choices=["fp16", "bf16"], default="bf16")
-    p.add_argument(
-        "--sets", type=int, default=None, help="rotating sets (default: graph_timer's rule)"
-    )
     p.add_argument("--causal", type=int, default=0)
     p.add_argument(
         "--eager-rescale",
@@ -84,7 +80,7 @@ def parse_args():
     p.add_argument("--waves-per-eu", type=int, default=2)
     p.add_argument("--daz", type=int, default=1)
     p.add_argument("--_inner", action="store_true", help=argparse.SUPPRESS)
-    graph_timer.add_timing_args(p)
+    graph_timer.add_timing_args(p, timeline=False)
     return p.parse_args()
 
 
@@ -108,18 +104,16 @@ def dispatch_loop(a):
         dualwave_swp_enable_stagger=bool(a.stagger),
     )
 
-    # Same rule as bench.py (graph_timer.make_sets): enough (q, k, v, o) sets to be cold, at least 8.
-    elem = torch.empty(0, dtype=dt).element_size()
-    per_set = 4 * a.batch * a.hq * a.seqlen * a.d * elem
-    n_sets = a.sets or max(graph_timer.MIN_SETS, graph_timer.cold_sets(per_set))
-    sets = []
-
+    # Same sets as bench.py: enough (q, k, v, o) sets to be cold, at least 8, within free memory.
     def mk():
         return torch.randn(a.batch, a.seqlen, a.hq, a.d, dtype=dt, device="cuda")
 
-    for _ in range(n_sets):
+    def make_set():
         q, k, v = mk(), mk(), mk()
-        sets.append((q, k, v, torch.empty_like(q)))
+        return (q, k, v, torch.empty_like(q))
+
+    sets = graph_timer.make_sets(make_set, fill="randn", n=a.sets)
+    n_sets = len(sets)
 
     # Check correctness once, so a fast-but-wrong build cannot be reported as a result.
     q, k, v, o = sets[0]
@@ -139,7 +133,7 @@ def dispatch_loop(a):
     torch.cuda.empty_cache()
 
     # Back to back for the warm-up, then the window; the host stays a few dispatches ahead so
-    # the queue never drains. The window's host-clock bounds select its dispatches in the trace.
+    # the queue never drains. The parent places the window on the trace's own timeline.
     import time
 
     protocol = graph_timer.protocol_from_args(a)
@@ -157,14 +151,11 @@ def dispatch_loop(a):
         i += 1
 
     t0 = time.monotonic()
-    while time.monotonic() - t0 < protocol.warmup_s:
+    while time.monotonic() - t0 < protocol.warmup_s + protocol.window_s:
         issue()
-    w0 = time.monotonic_ns()
-    while (time.monotonic_ns() - w0) / 1e9 < protocol.window_s:
-        issue()
-    w1 = time.monotonic_ns()
     torch.cuda.synchronize()
-    print(f"WINDOW {w0} {w1} {protocol.name} {protocol.warmup_s} {protocol.window_s}", flush=True)
+    # The last field: dispatches before the loop (the correctness check), skipped by the parent.
+    print(f"WINDOW {protocol.warmup_s} {protocol.window_s} 1", flush=True)
 
 
 def main():
@@ -204,17 +195,19 @@ def main():
     window = [line.split() for line in proc.stdout.splitlines() if line.startswith("WINDOW ")]
     if not window:
         sys.exit("fly_kernel_time: the dispatch loop reported no window")
-    _, _, _, name, warmup_s, window_s = window[-1]
-    # The window on the GPU's own timeline: from warmup_s after the first dispatch starts, for
-    # window_s. (FlyDSL may launch on a stream the loop's events do not throttle, so the host
-    # clock need not track the GPU's.)
+    _, warmup_s, window_s, before_loop = window[-1]
+    # The window on the GPU's own timeline: from warmup_s after the loop's first dispatch starts
+    # (the correctness check before it is skipped), for window_s. (FlyDSL may launch on a stream
+    # the loop's events do not throttle, so the host clock need not track the GPU's.)
     import csv as csv_mod
 
     with open(csv) as f:
-        starts = [
+        starts = sorted(
             int(r["Start_Timestamp"]) for r in csv_mod.DictReader(f) if KERNEL in r["Kernel_Name"]
-        ]
-    w0 = min(starts) + int(float(warmup_s) * 1e9)
+        )
+    if len(starts) <= int(before_loop):
+        sys.exit("fly_kernel_time: the trace has no dispatch of the loop")
+    w0 = starts[int(before_loop)] + int(float(warmup_s) * 1e9)
     w1 = w0 + int(float(window_s) * 1e9)
     mean_us, med_us, count = graph_timer.trace_window_stats(csv, KERNEL, w0, w1)
     shutil.rmtree(trace, ignore_errors=True)
@@ -229,7 +222,7 @@ def main():
     print(
         f"    mean {mean_us:.2f} us (median {med_us:.2f}) over the {count} dispatches of a "
         f"{float(window_s):g} s window "
-        f"after {float(warmup_s):g} s warm-up ({name}) -> {tflops:.1f} TFLOPS"
+        f"after {float(warmup_s):g} s warm-up -> {tflops:.1f} TFLOPS"
     )
     if a.result_json:
         import json
@@ -239,7 +232,6 @@ def main():
                 json.dumps(
                     dict(
                         label=KERNEL,
-                        protocol=name,
                         warmup_s=float(warmup_s),
                         window_s=float(window_s),
                         time_us=mean_us,

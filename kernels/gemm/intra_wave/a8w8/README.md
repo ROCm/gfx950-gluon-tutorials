@@ -158,5 +158,5 @@ python bench.py --K 16384
 
 This runs correctness checks against `torch.matmul` and reports TFLOPS measured with the
 tutorial's timing protocol ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)): graph
-replay of back-to-back dispatches over rotating inputs (cold caches), a warm-up, then a
-measurement window. Use `--protocol sustained` for published numbers.
+replay of back-to-back dispatches over rotating inputs (cold caches), a 0.25 s warm-up, then a
+1 s measurement window.

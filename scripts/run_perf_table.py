@@ -40,17 +40,14 @@ Usage:
     # a4w4 kernel (run from anywhere):
     python scripts/run_perf_table.py --kernel a4w4 --versions 0 1 --configs llir+amdgcnas --K 8192
 
-    # Published numbers: the sustained protocol (60 s warm-up + 30 s window per row):
-    python scripts/run_perf_table.py --kernel a16w16 --configs llir+amdgcnas --versions 9 --K 8192 --dtype fp16 --protocol sustained
-
     # Cross-check the event timing with rocprofv3 --kernel-trace over the same window:
     python scripts/run_perf_table.py --kernel a16w16 --configs llir+amdgcnas --versions 7 --K 8192 --dtype fp16 --rocprof
 
-Each row: TFLOPS from bench.py's timing protocol (scripts/graph_timer.py: graph replay of
-back-to-back dispatches over rotating inputs, warm-up, then a measurement window; see
-docs/benchmarking.md); MFMA efficiency from rocprofv3 --att on one dispatch taken after a
-warm-up of --att-warmup-s seconds of back-to-back dispatches; VGPRs/spills from the kernel the
-run compiled into a private Triton cache (the user's cache is never touched).
+Each row: TFLOPS from bench.py's timing (scripts/graph_timer.py: graph replay of back-to-back
+dispatches over rotating inputs, a 0.25 s warm-up, then a 1 s window; see docs/benchmarking.md);
+MFMA efficiency from rocprofv3 --att on one dispatch in the middle of that window, in the same
+bench.py run (ATT serializes that dispatch, so read its cycles, not its time); VGPRs/spills from the
+kernel the run compiled into a private Triton cache (the user's cache is never touched).
 """
 
 import argparse
@@ -139,12 +136,6 @@ def is_reported(kernel, config, version):
     return version in REPORTED_COMBINATIONS.get(kernel, {}).get(config, set())
 
 
-# Each run compiles into a fresh private Triton cache (TRITON_CACHE_DIR in the subprocess env):
-# the configs differ only in compile-time hooks that Triton's cache key does not see, so a shared
-# cache could hand one config another config's binary, and deleting the user's cache instead
-# (as this script used to) destroys other jobs' compiled kernels.
-ATT_WARMUP_S = 1.0
-
 ATT_MATMUL_TEMPLATE = {
     "jobs": [
         {
@@ -153,7 +144,7 @@ ATT_MATMUL_TEMPLATE = {
             "kernel_iteration_range": "[1]",  # set per run by write_att_config
             "advanced_thread_trace": True,
             "att_target_cu": 0,
-            "att_shader_engine_mask": "0xF",
+            "att_shader_engine_mask": "0xF",  # shader engines 0-3: XCD 0
             "att_simd_select": "0xF",
             "att_buffer_size": "0x60000000",
         }
@@ -198,23 +189,16 @@ def clean_caches(work_dir=None):
 
 
 def private_triton_env(env):
-    """A copy of ``env`` with TRITON_CACHE_DIR set to a fresh directory; returns (env, dir)."""
+    """A copy of ``env`` with TRITON_CACHE_DIR set to a fresh directory; returns (env, dir).
+
+    The configs differ only in compile-time hooks that Triton's cache key does not see, so a
+    shared cache could hand one config another config's binary; deleting the user's cache instead
+    (as this script used to) destroys other jobs' compiled kernels.
+    """
     cache_dir = tempfile.mkdtemp(prefix="perf_table_triton_cache_")
     env = dict(env)
     env["TRITON_CACHE_DIR"] = cache_dir
     return env, cache_dir
-
-
-def timing_cli(args):
-    """bench.py timing flags for the chosen protocol."""
-    cli = ["--protocol", args.protocol]
-    if args.sets is not None:
-        cli += ["--sets", str(args.sets)]
-    if args.warmup_s is not None:
-        cli += ["--warmup-s", str(args.warmup_s)]
-    if args.window_s is not None:
-        cli += ["--window-s", str(args.window_s)]
-    return cli
 
 
 def _bench_run(work_dir, cmd, env, label):
@@ -239,7 +223,7 @@ def _bench_run(work_dir, cmd, env, label):
 
 
 def run_timing(
-    work_dir, bench_args, env, protocol_cli, trace_kernel=None, trace_dir=None, keep_trace=False
+    work_dir, bench_args, env, timing_cli, trace_kernel=None, trace_dir=None, keep_trace=False
 ):
     """Run bench.py's timing; return (result dict or None, kernel-trace mean us or None).
 
@@ -248,7 +232,7 @@ def run_timing(
     of the dispatches that start inside its measurement window, as a cross-check of the event
     timing (the trace adds a little overhead, which is why it is a separate run).
     """
-    cmd = [sys.executable, "bench.py", *bench_args, *protocol_cli]
+    cmd = [sys.executable, "bench.py", *bench_args, *timing_cli]
     result = _bench_run(work_dir, cmd, env, "timing")
     if result is None or not trace_kernel:
         return result, None
@@ -271,7 +255,7 @@ def run_timing(
     csv_path = find_kernel_trace_csv(trace_dir) if traced else None
     if csv_path:
         trace_us, trace_med, n = graph_timer.trace_window_stats(
-            csv_path, trace_kernel, *traced["window_monotonic_ns"]
+            csv_path, trace_kernel, *traced["window_trace_ns"]
         )
         if trace_us:
             print(
@@ -283,16 +267,18 @@ def run_timing(
     return result, trace_us
 
 
-def run_att_steady(work_dir, kernel_name, bench_args, env, dispatch_us, kernel_type, warmup_s):
-    """MFMA efficiency from ATT on one dispatch that follows ``warmup_s`` of back-to-back ones.
+def run_att_steady(work_dir, kernel_name, bench_args, env, timing, kernel_type, timing_cli):
+    """MFMA efficiency from ATT on one dispatch in the middle of the new method's timed window.
 
-    bench.py's profiler mode issues 1 correctness-check dispatch, then W warm-up dispatches, then
-    a few more; the ATT config names dispatch 1 + W + 1, so the traced dispatch runs in the
-    back-to-back state rather than in the start-up transient (dispatch 15, ~3 ms after the start,
-    where this script used to trace). ATT serializes only the traced dispatch.
+    The same bench.py command as the timing run (graph replay, 0.25 s warm-up, 1 s window) runs
+    under ``rocprofv3 --att``; the ATT config names the dispatch ``graph_timer.att_dispatch``
+    puts in the middle of the window, so the trace sees the kernel back to back at the power
+    limit, as timed. ATT serializes the traced dispatch (it waits ~0.1 ms for the queue to drain):
+    read its cycle counts (MFMA efficiency), not its duration. This script used to trace dispatch
+    15, ~3 ms into the load, in the start-up power transient at ~1.2 GHz instead of ~1.6 GHz.
     """
-    warmup = graph_timer.warmup_dispatches_for(warmup_s, dispatch_us)
-    write_att_config(kernel_name, work_dir, kernel_type=kernel_type, iteration=1 + warmup + 1)
+    dispatch = graph_timer.att_dispatch(timing)
+    write_att_config(kernel_name, work_dir, kernel_type=kernel_type, iteration=dispatch)
     cmd = [
         sys.executable,
         os.path.join(_REPO_ROOT, "scripts", "run_att.py"),
@@ -301,11 +287,7 @@ def run_att_steady(work_dir, kernel_name, bench_args, env, dispatch_us, kernel_t
         sys.executable,
         "bench.py",
         *bench_args,
-        "--rocprof",
-        "--warmup-dispatches",
-        str(warmup),
-        "--iters",
-        "3",
+        *timing_cli,
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=work_dir)
     combined = proc.stdout + "\n" + proc.stderr
@@ -315,7 +297,12 @@ def run_att_steady(work_dir, kernel_name, bench_args, env, dispatch_us, kernel_t
             print(f"    {line}")
         return None
     eff = parse_mfma_efficiency(combined)
-    print(f"  ATT: dispatch {1 + warmup + 1} ({warmup_s:g} s of warm-up), MFMA efficiency {eff}")
+    if eff is None:
+        print(f"  ATT: dispatch {dispatch} traced, but no MFMA efficiency in the output:")
+        for line in combined.strip().splitlines()[-5:]:
+            print(f"    {line}")
+        return None
+    print(f"  ATT: dispatch {dispatch} (middle of the timed window), MFMA efficiency {eff}")
     return eff
 
 
@@ -414,7 +401,7 @@ def run_benchmark(version, config, K, dtype, args, kernel="a16w16"):
             work_dir,
             bench_args,
             env,
-            timing_cli(args),
+            graph_timer.window_cli(args),
             trace_kernel=version_dir if args.rocprof else None,
             trace_dir=os.path.join(work_dir, f"{version_dir}_rocprof_trace"),
         )
@@ -424,7 +411,7 @@ def run_benchmark(version, config, K, dtype, args, kernel="a16w16"):
                 us=timing["time_us"],
                 power_w=timing["power_w"],
                 clock_mhz=timing["clock_mhz"],
-                protocol=timing["protocol"],
+                window=(timing["warmup_s"], timing["window_s"]),
                 gpu=timing["gpu"],
             )
             if trace_us:
@@ -435,11 +422,13 @@ def run_benchmark(version, config, K, dtype, args, kernel="a16w16"):
                     version_dir,
                     bench_args,
                     env,
-                    timing["time_us"],
+                    timing,
                     kernel,
-                    args.att_warmup_s,
+                    graph_timer.window_cli(args),
                 )
         result["vgprs"], result["spills"] = parse_amdgcn_metadata(version_dir, cache_dir)
+    except Exception as e:  # one failed row (e.g. no rocprofv3) must not lose the others
+        print(f"  FAILED: {type(e).__name__}: {e}")
     finally:
         shutil.rmtree(cache_dir, ignore_errors=True)
     return result
@@ -479,7 +468,8 @@ def print_conditions(rows):
         if row.get("us") is None:
             continue
         gpu = row.get("gpu") or {}
-        cond = f"{row['us']:.2f} us/dispatch, protocol {row.get('protocol')}, GPU {gpu.get('bdf')}"
+        warmup, window = row["window"]
+        cond = f"{row['us']:.2f} us/dispatch ({warmup:g} s + {window:g} s), GPU {gpu.get('bdf')}"
         if gpu.get("power_cap_w"):
             cond += f" (cap {gpu['power_cap_w']:.0f} W)"
         if row.get("power_w") is not None:
@@ -530,27 +520,7 @@ def parse_args():
         help="Cross-check: a second timing run under rocprofv3 --kernel-trace (no serialization); "
         "its mean kernel-trace TFLOPS over the window is shown next to the clean run's.",
     )
-    parser.add_argument(
-        "--protocol",
-        choices=sorted(graph_timer.PROTOCOLS),
-        default=graph_timer.DEFAULT_PROTOCOL,
-        help="bench.py timing protocol: quick (1 s warm-up + 4 s window) or sustained (60 s + 30 s, "
-        "for published numbers). Default: %(default)s",
-    )
-    parser.add_argument("--warmup-s", type=float, default=None, help="override the warm-up time")
-    parser.add_argument("--window-s", type=float, default=None, help="override the window length")
-    parser.add_argument(
-        "--sets",
-        type=int,
-        default=None,
-        help="override bench.py's rotating-set count (for experiments; default: its rule)",
-    )
-    parser.add_argument(
-        "--att-warmup-s",
-        type=float,
-        default=ATT_WARMUP_S,
-        help="seconds of back-to-back dispatches before the ATT-traced one (default: %(default)s)",
-    )
+    graph_timer.add_window_args(parser)
     parser.add_argument("--skip-att", action="store_true", help="skip ATT (MFMA efficiency)")
     parser.add_argument(
         "--allow-unreported",
@@ -565,10 +535,6 @@ def parse_args():
 
 def main():
     args = parse_args()
-
-    if args.att_warmup_s < 0:
-        print("Error: --att-warmup-s must be >= 0")
-        sys.exit(2)
 
     if args.kernel == "a8w8":
         # a8w8 has a single kernel, --versions is ignored

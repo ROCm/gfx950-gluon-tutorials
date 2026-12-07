@@ -16,9 +16,10 @@ regions, behind the other group's MFMAs, and the loop reaches ~99.7% (§3).
 ```bash
 cd ..                                              # kernels/gemm/gfx942
 python bench.py -k inter_wave                      # correctness + TFLOPS (docs/benchmarking.md)
-python bench.py -k inter_wave --K 8256 --dtype fp16 --protocol sustained   # timing, ../README.md §3
+python bench.py -k inter_wave --K 8256 --dtype fp16   # timing, ../README.md §3
 python ../../../scripts/run_att.py --att-output att \
-    python bench.py -k inter_wave --K 8256 --dtype fp16 --no-torch         # ATT, ../README.md §3.3
+    python bench.py -k inter_wave --K 8256 --dtype fp16 \
+    --rocprof --warmup-dispatches 2000 --iters 3                    # ATT, ../README.md §3.3
 ```
 
 ## 1. Design

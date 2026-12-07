@@ -126,16 +126,15 @@ python bench.py --version 9 --K 8192 --dtype fp16 --schedule-hint ""
 
 `bench.py` times the kernel by the tutorial's timing rules ([`docs/benchmarking.md`](../../../docs/benchmarking.md)):
 a CUDA graph of back-to-back dispatches over rotating sets (inputs and output, enough to be cold)
-is replayed for a warm-up time and then a measurement window, and the mean time per dispatch is
-reported with TFLOPS, the percentage of the peak at the measured clock, the window's per-XCD clock
-and power, and a pass/fail check per rule. `--protocol quick` (default, 1 s + 4 s) is for A/B work;
-`--protocol sustained` (60 s + 30 s) gives the level a kernel holds indefinitely and is what
-published numbers should use.
+is replayed for a 0.25 s warm-up and then a 1 s measurement window, and the mean time per
+dispatch is reported with TFLOPS, the percentage of the peak at the measured clock, the window's
+per-XCD clock and power, and a pass/fail check per rule.
 
 `--rocprof` is the profiler mode: no timing, just `--warmup-dispatches` + `--iters` dispatches
-back to back for an external tool (counters with `rocprofv3 --pmc`, a thread trace with
-`--att`). To cross-check the timing with kernel timestamps, run the timing itself under the
-kernel trace (no `AMD_SERIALIZE_KERNEL`) and take the dispatches of the measurement window, which
+back to back for an external tool (counters with `rocprofv3 --pmc`). A thread trace is taken in
+the timed run itself: `run_perf_table.py` traces the dispatch in the middle of the window. To
+cross-check the timing with kernel timestamps, run the timing itself under the kernel trace (no
+`AMD_SERIALIZE_KERNEL`) and take the dispatches of the measurement window, which
 `run_perf_table.py --rocprof` does for you:
 
 ```bash
@@ -143,8 +142,6 @@ kernel trace (no `AMD_SERIALIZE_KERNEL`) and take the dispatches of the measurem
 python ../../../scripts/run_perf_table.py --kernel a16w16 --versions 8 --configs llir+amdgcnas \
   --K 8192 --dtype fp16 --rocprof
 ```
-
-3. Convert to TFLOPS: `TFLOPS = 2 × M × N × K / (time_in_us × 10^6)`
 
 ## 3. FP16: The Optimization Journey
 

@@ -79,14 +79,13 @@ MI300X (gfx942), 304 CUs, ROCm 7.2, Triton `gfx950-tutorial-v3.1`. M=4096, N=486
 with K swept (§3.1 discusses how the shape matters). TFLOPS in this section were taken with the
 repository's earlier timing path, as were the gfx950 tables: `bench.py --rocprof` ran
 1000 dispatches over 512 MB of rotating buffers under `rocprofv3 --kernel-trace`
-with `AMD_SERIALIZE_KERNEL=3`, and
-[`scripts/calc_kernel_time.py`](../../../scripts/calc_kernel_time.py) averaged the
-kernel duration over every dispatch. `bench.py` now times with the tutorial's protocol
-([`docs/benchmarking.md`](../../../docs/benchmarking.md), which explains why serialized,
-short runs read differently); to repeat a row:
+with `AMD_SERIALIZE_KERNEL=3`, and the kernel duration was averaged over every
+dispatch. They have not been re-measured with the new method. `bench.py` now times with the
+tutorial's method ([`docs/benchmarking.md`](../../../docs/benchmarking.md), which explains why
+serialized, short runs read differently); to repeat a row:
 
 ```bash
-python bench.py -k inter_wave --K 8256 --dtype fp16 --protocol sustained
+python bench.py -k inter_wave --K 8256 --dtype fp16
 ```
 
 hipBLASLt is timed the same way through `torch.matmul` on the same operands
@@ -182,16 +181,22 @@ from an `att_matmul.json` in the working directory (this one matches either kern
 bash ../../../scripts/install_att_decoder.sh       # once
 cat > att_matmul.json <<'EOF'
 {"jobs": [{"kernel_include_regex": "a16w16_.*_gfx942", "kernel_exclude_regex": "",
-           "kernel_iteration_range": "[15]", "advanced_thread_trace": true,
+           "kernel_iteration_range": "[2001]", "advanced_thread_trace": true,
            "att_target_cu": 0, "att_shader_engine_mask": "0xF", "att_simd_select": "0xF",
            "att_buffer_size": "0x60000000"}]}
 EOF
 python ../../../scripts/run_att.py --att-output att_inter \
-    python bench.py -k inter_wave --K 8256 --dtype fp16 --no-torch
+    python bench.py -k inter_wave --K 8256 --dtype fp16 --rocprof --warmup-dispatches 2000 --iters 3
 ```
 
+A K=8256 dispatch takes about 0.5 ms, so the 2000 warm-up dispatches are about 1 s, and dispatch
+2001 (profiler mode has no correctness check in front) runs back to back at the power limit, past
+the start-up transient ([`docs/benchmarking.md`](../../../docs/benchmarking.md) §5.7). For
+another shape, scale the warm-up to about 1 s.
+
 `process_json.py` reports the efficiency per wave; the 8-wave kernel's per-SIMD figure
-is twice that. The efficiencies above are the median of 3 traces (7 at K=8256).
+is twice that. The efficiencies above are the median of 3 traces (7 at K=8256), taken before this
+recipe on dispatch 15, about 8 ms into the load.
 
 ## 4. What CDNA3 forces to change
 

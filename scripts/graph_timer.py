@@ -26,6 +26,7 @@
 
 A bench.py describes its kernel with two functions and hands everything else to this module::
 
+    protocol = graph_timer.protocol_from_args(args)  # 0.25 s + 1 s unless overridden
     sets = graph_timer.make_sets(lambda: dict(a=..., b=..., c=...), fill="randn")
     result = graph_timer.measure(sets, lambda s: matmul(s["a"], s["b"], s["c"]), protocol,
                                  flops=2 * M * N * K, dtype="fp16", label=...)
@@ -40,17 +41,20 @@ The rules, each with what it avoids (docs/benchmarking.md has the measurements):
 1. Rotating sets instead of a cache flush (``make_sets``). Dispatch ``i`` uses set ``i % n``, so
    each dispatch finds its data gone from L2 and the 256 MiB last-level cache (MALL) without an
    extra kernel between dispatches. ``n = ceil(256 MiB / set) + 2`` sets are cold in the worst
-   access order (2 when one set is 256 MiB or more), and at least 8 sets average out where each
-   allocation lands in memory. A set counts every tensor, so outputs rotate too.
+   access order, and at least 8 sets average out where each allocation lands in memory. A set
+   counts every tensor, so outputs rotate too.
 2. Graph replay. Dispatches are captured in one CUDA graph of about 20 ms (at least 4 ms) and
    replayed back to back with two replays queued, so no host launch or idle gap sits between
    dispatches and the replay's own cost stays below 0.1%.
 3. One 256 MiB read before timing, which writes back the dirty lines that initializing the
    buffers left in the cache.
-4. Steady state. The replays run for a warm-up time, then for a measurement window
-   (``--protocol``: ``quick`` = 1 s + 4 s, ``sustained`` = 60 s + 30 s).
+4. Past the start-up transient. The replays run for a 0.25 s warm-up, then for a 1 s
+   measurement window (``WARMUP_S``, ``WINDOW_S``; ``--warmup-s`` and ``--window-s`` change them
+   for experiments). The start-up dip is over within ~50 ms and the slower steps a few kernels
+   take later within ~0.25 s; a kernel seldom runs back to back for more than a second in a real
+   workload, so the slow warming of the board over the following minutes is left out.
 5. One event pair around the window. Time per dispatch = window time / dispatches in it (a mean).
-   A few more events split the window into segments of about 0.5 s, only to report spread and
+   A few more events split the window into segments of about 0.1 s, only to report spread and
    drift; each costs a few microseconds of GPU time per segment.
 6. Nothing else in the run: no profiler, no AMD_SERIALIZE_KERNEL, no locked clock. Profilers run
    separately on a dispatch past the warm-up (``profile``).
@@ -59,6 +63,10 @@ The rules, each with what it avoids (docs/benchmarking.md has the measurements):
    percentage of the peak at that clock, not at the boost clock.
 8. The conditions: input fill, set count and size, GPU (address, serial number), power cap,
    clock policy and versions go into every result, with a pass/fail check per rule.
+
+Timeline mode (``--timeline``, ``timeline``) is the raw view instead of a number: the same graph
+replays from an idle GPU for about 2 s, with no CUDA event, under ``rocprofv3 --kernel-trace``;
+``scripts/run_timeline.py`` turns the trace into each dispatch's time over the run.
 """
 
 from __future__ import annotations
@@ -70,6 +78,7 @@ import math
 import os
 import statistics
 import struct
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -82,8 +91,15 @@ MIN_REPLAY_MS = 4.0
 MIN_DISPATCHES = 16
 MAX_DISPATCHES = 4096
 FLUSH_READ_MIB = 256
-SEGMENT_S = 0.5
+WARMUP_S = 0.25  # replays before the measurement window
+WINDOW_S = 1.0  # the measurement window
+SEGMENT_S = 0.1  # spread/drift segments inside the window
 IN_FLIGHT = 2  # replays queued ahead of the GPU
+TIMELINE_S = 2.0  # timeline mode: run length
+TIMELINE_IDLE_S = 1.0  # timeline mode: idle time before the first dispatch
+TIMELINE_PM_LEAD_S = 0.1  # timeline mode: firmware tables kept from this long before the run
+TIMELINE_PM_TAIL_S = 0.05  # ... and after it
+PM_POLL_S = 250e-6  # firmware table polling period (the table changes every 1 ms)
 
 # Dense MFMA FLOPs per clock per CU, from the product peak: peak = CUs x clock x this.
 # MI355X: 256 CUs x 2.4 GHz x 4096 = 2.5 PFLOPS fp16/bf16, x 8192 = 5.0 fp8, x 16384 = 10.1 MXFP4.
@@ -96,50 +112,76 @@ FLOPS_PER_CLOCK_PER_CU = {
 
 @dataclass(frozen=True)
 class Protocol:
-    name: str
-    warmup_s: float
-    window_s: float
+    warmup_s: float = WARMUP_S
+    window_s: float = WINDOW_S
+    timeline: bool = False  # timeline mode: window_s is the run length, nothing is timed
 
 
-PROTOCOLS = {
-    "quick": Protocol("quick", 1.0, 4.0),
-    "sustained": Protocol("sustained", 60.0, 30.0),
-}
-DEFAULT_PROTOCOL = "quick"
+def add_window_args(parser) -> None:
+    """Add --warmup-s, --window-s and --sets (a parser or an argument group).
 
-
-def add_timing_args(parser: argparse.ArgumentParser) -> None:
-    """Add --protocol, --warmup-s, --window-s, --sets and --result-json to a bench.py parser."""
-    g = parser.add_argument_group("timing (see docs/benchmarking.md)")
-    g.add_argument(
-        "--protocol",
-        choices=sorted(PROTOCOLS),
-        default=DEFAULT_PROTOCOL,
-        help="quick: 1 s warm-up + 4 s window (A/B work); sustained: 60 s + 30 s (published "
-        f"numbers). Default: {DEFAULT_PROTOCOL}",
+    Scripts that run a ``bench.py`` take these too and pass them on with ``window_cli``.
+    """
+    parser.add_argument(
+        "--warmup-s",
+        type=float,
+        default=WARMUP_S,
+        help=f"warm-up before the window (default {WARMUP_S:g} s; change it only for experiments)",
     )
-    g.add_argument("--warmup-s", type=float, default=None, help="override the warm-up time")
-    g.add_argument("--window-s", type=float, default=None, help="override the window length")
-    g.add_argument(
+    parser.add_argument(
+        "--window-s",
+        type=float,
+        default=WINDOW_S,
+        help=f"measurement window (default {WINDOW_S:g} s; change it only for experiments)",
+    )
+    parser.add_argument(
         "--sets",
         type=int,
         default=None,
         help="override the number of rotating sets (for experiments; the result's checks say "
         "whether the count is enough to be cold)",
     )
+
+
+def window_cli(args) -> list[str]:
+    """The ``bench.py`` flags for the ``add_window_args`` options in ``args``."""
+    cli = ["--warmup-s", f"{args.warmup_s:g}", "--window-s", f"{args.window_s:g}"]
+    return cli + (["--sets", str(args.sets)] if args.sets is not None else [])
+
+
+def add_timing_args(parser: argparse.ArgumentParser, *, timeline: bool = True) -> None:
+    """Add --warmup-s, --window-s, --sets, --timeline and --result-json to a bench.py parser.
+
+    ``timeline=False`` leaves out --timeline, for a script that does not time through ``measure``.
+    """
+    g = parser.add_argument_group("timing (see docs/benchmarking.md)")
+    add_window_args(g)
+    if timeline:
+        g.add_argument(
+            "--timeline",
+            type=float,
+            nargs="?",
+            const=TIMELINE_S,
+            default=None,
+            metavar="SECONDS",
+            help=f"timeline mode: no timing; replay the graph from an idle GPU for SECONDS "
+            f"(default {TIMELINE_S:g}) with no CUDA event, for rocprofv3 --kernel-trace "
+            "(scripts/run_timeline.py)",
+        )
     g.add_argument(
         "--result-json", default=None, help="append each result as one JSON line to this file"
     )
 
 
 def protocol_from_args(args) -> Protocol:
-    p = PROTOCOLS[args.protocol]
-    warmup = p.warmup_s if args.warmup_s is None else args.warmup_s
-    window = p.window_s if args.window_s is None else args.window_s
-    if warmup < 0 or window <= 0:
+    seconds = getattr(args, "timeline", None)
+    if seconds is not None:
+        if seconds <= 0:
+            raise ValueError("--timeline must be > 0 seconds")
+        return Protocol(0.0, seconds, timeline=True)
+    if args.warmup_s < 0 or args.window_s <= 0:
         raise ValueError("--warmup-s must be >= 0 and --window-s > 0")
-    name = p.name if (warmup, window) == (p.warmup_s, p.window_s) else "custom"
-    return Protocol(name, warmup, window)
+    return Protocol(args.warmup_s, args.window_s)
 
 
 # ----------------------------------------------------------------------------------- sets
@@ -150,10 +192,8 @@ def cold_sets(set_bytes: int) -> int:
 
     Between two visits to a set only the other sets pass through the 256 MiB cache, so together
     they must fill it: ceil(256 MiB / set) + 1, plus one for the cases that still kept 1-4% of the
-    data. One set of 256 MiB or more is cold with 2.
+    data (3 for a set of 256 MiB or more).
     """
-    if set_bytes >= LLC_MIB * MIB:
-        return 2
     return math.ceil(LLC_MIB * MIB / max(1, set_bytes)) + 2
 
 
@@ -356,6 +396,8 @@ class PmMetrics:
         "clkacc": (168, "8Q"),  # GfxclkFrequencyAcc[8]: MHz x 1024 per tick, per XCD
         "busyacc": (384, "Q"),  # SocketGfxBusyAcc: percent x 1024 per tick
         "ppt": (448, "I"),  # PptResidencyAcc: ticks with the PPT power limiter active
+        "limit": (92, "I"),  # GfxclkFrequencyLimit: MHz x 1024, filtered (see PmSampler)
+        "temp": (8, "I"),  # MaxSocketTemperature: degrees C x 1024
     }
     LAYOUTS = {0x14: LAYOUT_13_0_12, 0x15: LAYOUT_13_0_12}
     TABLE_BYTES = 1284
@@ -413,6 +455,88 @@ class PmMetrics:
         }
 
 
+def trace_clock_ns() -> int:
+    """Host time on the clock of rocprofv3's timestamps (CLOCK_BOOTTIME), in ns.
+
+    Kernel-trace timestamps are on KFD's system clock (ktime_get_boottime_ns), and rocprofiler-sdk
+    reads CLOCK_BOOTTIME too. It runs with time.monotonic_ns but also counts the time the host was
+    suspended, so the two differ on a host that has been suspended since boot.
+    """
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
+class PmSampler:
+    """Every firmware metrics table (one per 1 ms tick) over a stretch of time, on the host clock.
+
+    A thread reads the table every ``period_s`` (each read is an SMU message of about 70 us) and
+    keeps the first read that returns each new table: that table was published after the
+    previous read started and before this read ended. A line host = a + b * Timestamp (the
+    firmware's 10 ns clock) through those intervals places every table to about +-0.2 ms. Two
+    consecutive tables give one tick's averages (``PmMetrics.average``), plus the tick's own
+    clock limit: the published GfxclkFrequencyLimit is y <- 0.99 y + 0.01 x per tick, so the limit
+    the power controller set in a tick is x = (y1 - 0.99 y0) / 0.01. Host time is
+    ``trace_clock_ns``, the clock of rocprofv3's kernel trace.
+    """
+
+    EMA = 0.01  # weight of the newest tick in the table's filtered fields
+
+    def __init__(self, pm: PmMetrics, period_s: float = PM_POLL_S):
+        self.pm, self.period = pm, period_s
+        self.tables = []  # (earliest_ns, latest_ns, table)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        last, prev_t0 = None, None
+        while not self._stop.is_set():
+            t0 = trace_clock_ns()
+            r = self.pm.read()
+            t1 = trace_clock_ns()
+            if r["acc"] != last:
+                if prev_t0 is not None:
+                    self.tables.append((prev_t0, t1, r))
+                last = r["acc"]
+            prev_t0 = t0
+            time.sleep(self.period)
+
+    def stop(self) -> dict | None:
+        """Stop and return one entry per tick (lists, host ns), or None with too few tables."""
+        self._stop.set()
+        self._thread.join()
+        rows = self.tables
+        if len(rows) < 3:
+            return None
+        x = [r["ts"] - rows[0][2]["ts"] for _, _, r in rows]
+        mid = [(lo + hi) / 2 for lo, hi, _ in rows]
+        mx, my = statistics.fmean(x), statistics.fmean(mid)
+        b = sum((xi - mx) * (yi - my) for xi, yi in zip(x, mid)) / sum((xi - mx) ** 2 for xi in x)
+        off_lo = max(lo - b * xi for (lo, _, _), xi in zip(rows, x))
+        off_hi = min(hi - b * xi for (_, hi, _), xi in zip(rows, x))
+        a = (off_lo + off_hi) / 2 if off_lo <= off_hi else my - b * mx
+        host = [a + b * xi for xi in x]
+        keys = ("t_start_ns", "t_end_ns", "ticks", "clock_mhz", "clock_min_mhz", "clock_max_mhz")
+        keys += ("limit_mhz", "power_w", "busy_pct", "ppt_pct", "temp_c")
+        out = {k: [] for k in keys}
+        for i in range(1, len(rows)):
+            r0, r1 = rows[i - 1][2], rows[i][2]
+            w = PmMetrics.average(r0, r1)
+            if w is None:
+                continue
+            y0, y1 = r0["limit"] / 1024, r1["limit"] / 1024
+            limit = (y1 - (1 - self.EMA) * y0) / self.EMA if w["ticks"] == 1 else None
+            xcd = w["clock_mhz_xcd"]
+            vals = (int(host[i - 1]), int(host[i]), w["ticks"], w["clock_mhz"], min(xcd), max(xcd))
+            vals += (limit, w["power_w"], w["busy_pct"], w["power_limited_pct"], r1["temp"] / 1024)
+            for k, v in zip(keys, vals):
+                out[k].append(round(v, 2) if isinstance(v, float) else v)
+        out["placement_us"] = round((off_hi - off_lo) / 2 / 1e3, 1)  # half-width; < 0 if loose
+        out["missed_ticks"] = sum(t - 1 for t in out["ticks"])
+        return out
+
+
 def peak_tflops(arch: str, dtype: str | None, cus: int, clock_mhz: float | None):
     """Dense MFMA peak at ``clock_mhz``, or None when the arch/dtype/clock is unknown."""
     per_cu = FLOPS_PER_CLOCK_PER_CU.get(arch.split(":")[0], {}).get(dtype or "")
@@ -450,9 +574,14 @@ def measure(
     """Time ``launch`` back to back by graph replay over ``sets``. Returns a result dict.
 
     ``dtype`` names the MFMA input type ("fp16", "bf16", "fp8", "fp4") for the peak at clock.
+    A timeline protocol runs ``timeline`` instead.
     """
     import torch
 
+    if protocol.timeline:
+        return timeline(
+            sets, launch, protocol.window_s, flops=flops, dtype=dtype, label=label, device=device
+        )
     device = torch.device("cuda", torch.cuda.current_device()) if device is None else device
     gpu = gpu_info(device)
     n_sets = len(sets)
@@ -506,21 +635,25 @@ def measure(
         while time.monotonic() - t0 < protocol.warmup_s:
             replay()
         marks = [(mark(), 0)]  # (event, replays before it in the window)
+        # Queue the window's first replay before waiting, so the GPU stays busy while the host
+        # reads the table and launches the next one.
+        replay()
+        replays = 1
         marks[0][0].synchronize()  # the window starts when the GPU gets here
-        pm0, w0 = pm.read(), time.monotonic_ns()
-        replays, seg_start = 0, w0
+        pm0, w0 = pm.read(), trace_clock_ns()
+        seg_start = w0
         while True:
-            replay()
-            replays += 1
-            now = time.monotonic_ns()
+            now = trace_clock_ns()
             if (now - w0) / 1e9 >= protocol.window_s:
                 break
             if (now - seg_start) / 1e9 >= SEGMENT_S:
                 marks.append((mark(), replays))
                 seg_start = now
+            replay()
+            replays += 1
         marks.append((mark(), replays))
     marks[-1][0].synchronize()
-    pm1, w1 = pm.read(), time.monotonic_ns()
+    pm1, w1 = pm.read(), trace_clock_ns()
     torch.cuda.synchronize(device)
 
     window_ms = marks[0][0].elapsed_time(marks[-1][0])
@@ -557,7 +690,6 @@ def measure(
         "segment_min_us": min(seg_us) if seg_us else time_us,
         "segment_max_us": max(seg_us) if seg_us else time_us,
         "drift_pct": drift,
-        "protocol": protocol.name,
         "warmup_s": protocol.warmup_s,
         "window_s": protocol.window_s,
         "window_gpu_s": window_ms / 1e3,
@@ -566,6 +698,8 @@ def measure(
         "replay_ms": window_ms / replays,
         "allocations_in_graph": allocs,
         "estimate_us": est_us,
+        # the kernel's dispatches before the warm-up replays: one per set, two sizing replays
+        "dispatches_before_warmup": n_sets + 2 * n0,
         "sets": n_sets,
         "set_mib": sets.set_bytes / MIB,
         "sets_cold": sets.cold,
@@ -573,13 +707,122 @@ def measure(
         "sets_memory_limited": sets.memory_limited,
         "fill": sets.fill,
         "pm_table": {"version": pm.version, "pmfw": pm.pmfw, "decoded": pm.ok},
-        "window_monotonic_ns": [w0, w1],
+        "window_trace_ns": [w0, w1],  # trace_clock_ns
         "gpu": gpu,
         "software": software_info(),
         "environment": env,
     }
     result["checks"] = checks(result)
     return result
+
+
+def timeline(
+    sets: Sets,
+    launch,
+    seconds: float = TIMELINE_S,
+    *,
+    flops=None,
+    dtype=None,
+    label="",
+    device=None,
+    idle_s: float = TIMELINE_IDLE_S,
+) -> dict:
+    """Replay ``launch`` back to back for about ``seconds`` from an idle GPU, untimed.
+
+    The raw view of what ``measure`` averages: run it under ``rocprofv3 --kernel-trace``
+    (``scripts/run_timeline.py``) and each dispatch's start and end come from the trace. Same sets
+    and graph as ``measure``, but no CUDA event anywhere: the graph is sized from the host clock,
+    every replay is queued at once, and one synchronize ends the run. Before the first replay the
+    GPU sits idle for ``idle_s``, so every kernel's run starts from the same idle state and shows
+    the start-up transient (docs/benchmarking.md section 4). The returned dict (``mode`` =
+    "timeline") gives the run's ``run_trace_ns``, on ``trace_clock_ns`` (rocprofv3's clock), which
+    selects the run's dispatches from the trace.
+    """
+    import torch
+
+    device = torch.device("cuda", torch.cuda.current_device()) if device is None else device
+    gpu = gpu_info(device)
+    n_sets = len(sets)
+    for s in sets.sets:  # compiles the kernel and touches every set
+        launch(s)
+    torch.cuda.synchronize(device)
+
+    stream = torch.cuda.Stream(device)
+
+    def host_time(g):  # host seconds around one replay, after one replay to warm it
+        with torch.cuda.stream(stream):
+            g.replay()
+        torch.cuda.synchronize(device)
+        t = time.perf_counter()
+        with torch.cuda.stream(stream):
+            g.replay()
+        torch.cuda.synchronize(device)
+        return time.perf_counter() - t
+
+    # Size the graph from a short one, and the replay count from the graph itself, so the run
+    # comes out near ``seconds`` (host time includes the launch, which only matters for sizing).
+    n0 = n_sets * math.ceil(MIN_DISPATCHES / n_sets)
+    g0 = _capture(launch, sets, n0, stream)
+    est_us = host_time(g0) * 1e6 / n0
+    del g0
+    d = min(MAX_DISPATCHES, max(MIN_DISPATCHES, math.ceil(TARGET_REPLAY_MS * 1e3 / est_us)))
+    d = n_sets * math.ceil(d / n_sets)
+    graph = _capture(launch, sets, d, stream)
+    replay_s = host_time(graph)
+    replays = max(1, math.ceil(seconds / replay_s))
+
+    pm = PmMetrics(gpu["bdf"])
+    env = run_environment()
+    _flush_dirty_lines(device)
+    # Every 1 ms firmware table from shortly before the run to shortly after it (PmSampler),
+    # unless TIMELINE_PM=0 (run_timeline.py run --no-pm): kernel time only, no polling thread.
+    sample = os.environ.get("TIMELINE_PM", "1") != "0"
+    sampler = PmSampler(pm) if pm.ok and sample else None
+    lead = min(TIMELINE_PM_LEAD_S, idle_s)
+    time.sleep(idle_s - lead)
+    if sampler:
+        sampler.start()
+    time.sleep(lead)
+
+    pm0, t0 = pm.read(), trace_clock_ns()
+    with torch.cuda.stream(stream):
+        for _ in range(replays):
+            graph.replay()
+    torch.cuda.synchronize(device)
+    pm1, t1 = pm.read(), trace_clock_ns()
+    pmw = PmMetrics.average(pm0, pm1) or {}
+    pm_ticks = None
+    if sampler:
+        time.sleep(TIMELINE_PM_TAIL_S)
+        pm_ticks = sampler.stop()
+    return {
+        "mode": "timeline",
+        "label": label,
+        "flops": flops,
+        "dtype": dtype,
+        "timeline_s": seconds,
+        "idle_before_s": idle_s,
+        "run_s": (t1 - t0) / 1e9,
+        "run_trace_ns": [t0, t1],
+        "replays": replays,
+        "dispatches_per_replay": d,
+        "dispatches": replays * d,
+        "estimate_us": replay_s * 1e6 / d,
+        "power_w": pmw.get("power_w"),
+        "clock_mhz": pmw.get("clock_mhz"),
+        "clock_mhz_xcd": pmw.get("clock_mhz_xcd"),
+        "busy_pct": pmw.get("busy_pct"),
+        "power_limited_pct": pmw.get("power_limited_pct"),
+        "sets": n_sets,
+        "set_mib": sets.set_bytes / MIB,
+        "sets_cold": sets.cold,
+        "fill": sets.fill,
+        "pm_table": {"version": pm.version, "pmfw": pm.pmfw, "decoded": pm.ok},
+        "pm_ticks": pm_ticks,
+        "gpu": gpu,
+        "software": software_info(),
+        "environment": env,
+    }
 
 
 def checks(r: dict) -> list[dict]:
@@ -620,8 +863,8 @@ def checks(r: dict) -> list[dict]:
     )
     add(
         "warm-up before the window",
-        r["warmup_s"] >= 1.0,
-        f"{r['warmup_s']:g} s warm-up, {r['window_gpu_s']:.2f} s window ({r['protocol']})",
+        r["warmup_s"] >= WARMUP_S,
+        f"{r['warmup_s']:g} s warm-up (rule: {WARMUP_S:g} s), {r['window_gpu_s']:.2f} s window",
     )
     add("no serialization", not env["serialize"], ", ".join(env["serialize"]) or "none set")
     add("no profiler attached", not env["profiler"], ", ".join(env["profiler"]) or "none found")
@@ -645,8 +888,24 @@ def checks(r: dict) -> list[dict]:
 
 
 def print_result(result: dict, result_json: str | None = None) -> None:
-    """A summary, the failed checks, then ``RESULT <json>`` for scripts (run_perf_table.py, ...)."""
+    """A summary, the failed checks, then ``RESULT <json>`` for scripts (run_perf_table.py, ...).
+
+    A timeline result prints ``TIMELINE <json>`` instead (scripts/run_timeline.py reads it).
+    """
     r = result
+    if r.get("mode") == "timeline":
+        line = (
+            f"[{r['label']}] timeline: {r['replays']} replays x {r['dispatches_per_replay']} "
+            f"dispatches in {r['run_s']:.2f} s after {r['idle_before_s']:g} s idle, no timing"
+        )
+        if not r["environment"]["profiler"]:
+            line += " (no profiler attached: run it under scripts/run_timeline.py)"
+        print(line, flush=True)
+        print("TIMELINE " + json.dumps(r), flush=True)
+        if result_json:
+            with open(result_json, "a") as f:
+                f.write(json.dumps(r) + "\n")
+        return
     parts = [f"[{r['label']}] {r['time_us']:.2f} us/dispatch"]
     if r.get("tflops"):
         parts[0] += f", {r['tflops']:.1f} TFLOPS"
@@ -662,7 +921,7 @@ def print_result(result: dict, result_json: str | None = None) -> None:
     parts.append(
         f"segments {r['segment_min_us']:.2f}-{r['segment_max_us']:.2f} us, drift "
         f"{r['drift_pct']:+.2f}%; {r['replays']} replays x {r['dispatches_per_replay']} dispatches "
-        f"in {r['window_gpu_s']:.2f} s after {r['warmup_s']:g} s warm-up ({r['protocol']})"
+        f"in {r['window_gpu_s']:.2f} s after {r['warmup_s']:g} s warm-up"
     )
     parts.append(
         f"{r['sets']} sets x {r['set_mib']:.0f} MiB ({r['fill']}); GPU {r['gpu']['bdf']} "
@@ -686,18 +945,21 @@ def parse_results(text: str) -> list[dict]:
     return [json.loads(line[7:]) for line in text.splitlines() if line.startswith("RESULT ")]
 
 
+def parse_timelines(text: str) -> list[dict]:
+    """The TIMELINE lines of a bench.py --timeline run's output."""
+    return [json.loads(line[9:]) for line in text.splitlines() if line.startswith("TIMELINE ")]
+
+
 # ----------------------------------------------------------------------------------- profilers
 
 
 def profile(sets: Sets, launch, warmup_dispatches: int, iters: int) -> None:
-    """Eager dispatches for an external profiler (rocprofv3 --pmc / --att / --kernel-trace).
+    """Eager dispatches for an external profiler (rocprofv3 --pmc / --kernel-trace).
 
     Issues ``warmup_dispatches`` and then ``iters`` dispatches back to back, set ``i % n`` for
-    dispatch ``i``; the first warm-up dispatch compiles the kernel. With a bench.py correctness
-    check in front, the first dispatch after the warm-up is that kernel's dispatch number
-    ``checks + warmup_dispatches + 1`` (1-based), which is what an ATT ``kernel_iteration_range``
-    has to name to trace a dispatch in the back-to-back state. No timing is taken: a profiler
-    changes the gaps between dispatches, so its run is not the timed run.
+    dispatch ``i``; the first warm-up dispatch compiles the kernel. No timing is taken: a profiler
+    changes the gaps between dispatches, so its run is not the timed run. ATT does not use this
+    mode: it traces a dispatch of the timed run itself (``att_dispatch``).
     """
     import torch
 
@@ -706,15 +968,25 @@ def profile(sets: Sets, launch, warmup_dispatches: int, iters: int) -> None:
     torch.cuda.synchronize()
 
 
-def warmup_dispatches_for(seconds: float, dispatch_us: float) -> int:
-    """Dispatches that keep the GPU busy for ``seconds`` at ``dispatch_us`` each."""
-    return max(0, math.ceil(seconds * 1e6 / max(dispatch_us, 1e-3)))
+def att_dispatch(result: dict, checks: int = 1) -> int:
+    """The kernel's dispatch number (1-based) in about the middle of a timed run's window.
+
+    For ATT's ``kernel_iteration_range``: run the same bench.py command (same arguments, so the
+    same sets and graph) under ``rocprofv3 --att`` and trace this dispatch, so the trace is taken
+    in the back-to-back state the window measures. ``result`` is the RESULT of a timed run;
+    ``checks`` the dispatches bench.py issues before timing (its correctness check). Only the
+    traced dispatch is serialized: the GPU idles for some 100 us before it, too short to leave the
+    power-limited state, so the clock in the trace is within a few percent of the window's.
+    """
+    at_s = result["warmup_s"] + result["window_s"] / 2
+    ahead = math.ceil(at_s * 1e6 / result["time_us"])
+    return checks + result["dispatches_before_warmup"] + ahead + 1
 
 
 def trace_window_stats(csv_path: str, kernel: str, t0_ns: int, t1_ns: int):
     """Mean and median kernel-trace duration (us) of ``kernel`` dispatches that start in [t0, t1].
 
-    rocprofv3 timestamps share time.monotonic_ns's clock, so a RESULT's ``window_monotonic_ns``
+    rocprofv3 timestamps are on ``trace_clock_ns``'s clock, so a RESULT's ``window_trace_ns``
     selects the dispatches of the measurement window. Returns (mean_us, median_us, count). The
     trace has a floor of about 4 us; use it for kernels longer than that.
     """

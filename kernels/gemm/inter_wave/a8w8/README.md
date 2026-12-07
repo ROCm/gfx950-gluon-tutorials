@@ -70,7 +70,7 @@ The 4-wave kernel leads at K ≤ 16384 (+10.7% and +9.1%); at K=32768 the 8-wave
 # correctness + TFLOPS, docs/benchmarking.md protocol (from this kernel dir)
 python bench.py --K 8192
 
-# TFLOPS + MFMA efficiency (ATT, after a warm-up) + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a8w8 --K 8192
 
 # large K needs a bigger rotating buffer to stay cold

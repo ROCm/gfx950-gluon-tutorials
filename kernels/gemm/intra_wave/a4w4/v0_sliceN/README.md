@@ -250,6 +250,5 @@ python bench.py --K 32768
 TRITON_AMDGCNAS_PLUGIN=1 python bench.py --K 32768
 ```
 
-`bench.py` reports TFLOPS with the tutorial's timing protocol
-([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)); add `--protocol sustained` for
-numbers you publish.
+`bench.py` reports TFLOPS with the tutorial's timing
+([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)).

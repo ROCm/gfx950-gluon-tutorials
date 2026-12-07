@@ -122,10 +122,12 @@ def parse_args():
     p.add_argument(
         "--rocprof",
         action="store_true",
-        help="profiler mode: instead of timing, issue --n-warmup + --n-iters dispatches back to "
-        "back for an external profiler (rocprofv3 --kernel-trace / --pmc / --att)",
+        help="profiler mode: instead of timing, issue --warmup-dispatches + --iters dispatches "
+        "back to back for an external profiler (rocprofv3 --kernel-trace / --pmc / --att)",
     )
-    p.add_argument("--n-iters", type=int, default=1000)
+    p.add_argument(
+        "--iters", "--n-iters", dest="iters", type=int, default=1000, help="profiler mode"
+    )
     p.add_argument(
         "--prepared",
         action="store_true",
@@ -133,7 +135,12 @@ def parse_args():
         "instead of the JIT wrapper, removing per-dispatch Python argument binding",
     )
     p.add_argument(
-        "--n-warmup", type=int, default=10, help="profiler mode: dispatches before --n-iters"
+        "--warmup-dispatches",
+        "--n-warmup",
+        dest="warmup_dispatches",
+        type=int,
+        default=0,
+        help="profiler mode: dispatches before --iters",
     )
     p.add_argument(
         "--scale-on-q",
@@ -197,11 +204,10 @@ def launch_set(s):
 def run_rocprof_iterations(args, torch_dtype, seqlens):
     for N_CTX in seqlens:
         sets = attention_sets(args, torch_dtype, N_CTX)
-        launch_set(sets[0])  # warmup + autotune
-        torch.cuda.synchronize()
-        graph_timer.profile(sets, launch_set, args.n_warmup, args.n_iters)
+        # The correctness check compiled the kernel: dispatch W + 2 is the first after the warm-up.
+        graph_timer.profile(sets, launch_set, args.warmup_dispatches, args.iters)
         print(
-            f"[FMHA] N={N_CTX}: {args.n_warmup} + {args.n_iters} dispatches done "
+            f"[FMHA] N={N_CTX}: {args.warmup_dispatches} + {args.iters} dispatches done "
             f"({len(sets)} rotating set(s))"
         )
 
@@ -259,7 +265,7 @@ def make_prepared_kernel(N_CTX, args, torch_dtype):
 
 
 def run_prepared_iterations(args, torch_dtype, seqlens):
-    """Prepared-launch rocprof mode: n_warmup unmeasured + n_iters measured dispatches."""
+    """Prepared-launch rocprof mode: --warmup-dispatches, then --iters dispatches."""
     for N_CTX in seqlens:
         prepared, sets = make_prepared_kernel(N_CTX, args, torch_dtype)
         # Validate the pre-bound launch against the ordinary launcher before timing it,
@@ -278,14 +284,14 @@ def run_prepared_iterations(args, torch_dtype, seqlens):
         if not ok:
             sys.exit(1)
 
-        for i in range(args.n_warmup):
+        for i in range(args.warmup_dispatches):
             prepared(i)
         torch.cuda.synchronize()
-        for i in range(args.n_iters):
+        for i in range(args.iters):
             prepared(i)
         torch.cuda.synchronize()
         print(
-            f"[FMHA] N={N_CTX}: {args.n_warmup} warmup + {args.n_iters} prepared "
+            f"[FMHA] N={N_CTX}: {args.warmup_dispatches} warmup + {args.iters} prepared "
             f"dispatches done ({prepared.slots} rotating set(s))"
         )
 
