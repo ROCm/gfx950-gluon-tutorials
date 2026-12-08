@@ -29,8 +29,12 @@ Shared Gluon device helpers for the gemm kernels.
 4-wave (`intra_wave/`) and 8-wave (`inter_wave/`) kernels. Each kernel's
 `bench.py` puts this directory on `sys.path`, so a kernel can simply
 `from common import get_pids`.
+
+`get_pids_magic` computes the same mapping without a runtime integer division,
+using a magic number from `group_div_magic` on the host (hipBLASLt's approach).
 """
 
+import triton
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
@@ -80,4 +84,64 @@ def get_pids(
         pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
         pid_n = (pid % num_pid_in_group) // group_size_m
 
+    return pid_m, pid_n
+
+
+def group_div_magic(M, N, BM, BN, GROUP_SIZE_M):
+    """Host side of `get_pids_magic`: the magic number for pid // (GROUP_SIZE_M * cdiv(N, BN)).
+
+    Returns None when `get_pids_magic` does not apply, i.e. when cdiv(M, BM) is not a multiple of
+    GROUP_SIZE_M (the last group would be shorter, and `get_pids` handles that case).
+
+    magic = ceil(2^32 / d). For every pid with pid * d < 2^32, (pid * magic) >> 32 == pid // d:
+    magic * d = 2^32 + e with 0 <= e < d, so pid * magic / 2^32 = pid / d + pid * e / (d * 2^32),
+    and pid * e < 2^32 keeps the second term below 1 / d.
+    """
+    num_pid_m, num_pid_n = triton.cdiv(M, BM), triton.cdiv(N, BN)
+    if num_pid_m % GROUP_SIZE_M != 0:
+        return None
+    d = GROUP_SIZE_M * num_pid_n
+    assert num_pid_m * num_pid_n * d < (1 << 32), "grid too large for a 32-bit magic number"
+    return -(-(1 << 32) // d)
+
+
+@gluon.jit
+def get_pids_magic(
+    N,
+    MAGIC,
+    BM: gl.constexpr,
+    BN: gl.constexpr,
+    GRID_MN: gl.constexpr,
+    NUM_XCDS: gl.constexpr,
+    GROUP_SIZE_M: gl.constexpr,
+):
+    """`get_pids` for grids where cdiv(M, BM) is a multiple of GROUP_SIZE_M, without a runtime
+    integer division.
+
+    `get_pids` divides pid by GROUP_SIZE_M * cdiv(N, BN), a runtime value; with no integer divide
+    instruction, that compiles to a reciprocal-and-correct sequence at the start of every workgroup.
+    Here the quotient comes from a multiply-high by MAGIC = group_div_magic(M, N, BM, BN,
+    GROUP_SIZE_M), computed once on the host. Every group is full, so the remaining divisions are by
+    the constexpr GROUP_SIZE_M (see the v9 README, section 3.6).
+    """
+    pid = gl.program_id(axis=0)
+    num_pid_n = gl.cdiv(N, BN)
+
+    if NUM_XCDS != 1:
+        ## pid remapping on xcds, as in get_pids
+        pids_per_xcd = (GRID_MN + NUM_XCDS - 1) // NUM_XCDS
+        tall_xcds = GRID_MN % NUM_XCDS
+        tall_xcds = NUM_XCDS if tall_xcds == 0 else tall_xcds
+        xcd = pid % NUM_XCDS
+        local_pid = pid // NUM_XCDS
+        if xcd < tall_xcds:
+            pid = xcd * pids_per_xcd + local_pid
+        else:
+            pid = tall_xcds * pids_per_xcd + (xcd - tall_xcds) * (pids_per_xcd - 1) + local_pid
+
+    num_pid_in_group = GROUP_SIZE_M * num_pid_n
+    group_id = ((pid.to(gl.int64) * MAGIC) >> 32).to(gl.int32)  # pid // num_pid_in_group
+    pid_in_group = pid - group_id * num_pid_in_group
+    pid_m = group_id * GROUP_SIZE_M + pid_in_group % GROUP_SIZE_M
+    pid_n = pid_in_group // GROUP_SIZE_M
     return pid_m, pid_n
