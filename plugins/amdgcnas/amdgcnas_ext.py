@@ -108,9 +108,12 @@ class Register:
 
 class Instruction:
 
-    def __init__(self, opcode, operands, regs_by_operand, loc, raw_line, bb):
+    def __init__(self, opcode, operands, regs_by_operand, loc, raw_line, bb, seps=None):
         self.opcode = opcode
         self.operands = operands
+        # separator before each operand after the first, as parsed: ", " between operands, " " before
+        # modifiers ("0 offen sc0 sc1"). The assembler rejects some modifiers after a comma (sc0, sc1).
+        self.seps = seps
         self.regs_by_operand = regs_by_operand  # List[List[Register]]
         self.loc = loc
         self.raw_line = raw_line
@@ -129,7 +132,10 @@ class Instruction:
             return self.raw_line
         if not self.operands:
             return self.opcode
-        return f"{self.opcode} " + ", ".join(self.operands)
+        if self.seps is None or len(self.seps) != len(self.operands) - 1:
+            return f"{self.opcode} " + ", ".join(self.operands)
+        rest = "".join(sep + op for sep, op in zip(self.seps, self.operands[1:]))
+        return f"{self.opcode} {self.operands[0]}{rest}"
 
     def get_dst_regs(self) -> Register:
         if (not self.operands) or (not self.regs_by_operand):
@@ -607,15 +613,20 @@ def split_by_whitespace(text: str) -> list[str]:
     return tokens
 
 
-def split_operands(text: str) -> list[str]:
+def split_operands(text: str) -> tuple[list[str], list[str]]:
+    """Operands and the separator before each one after the first (", " or " ")."""
     if not text:
-        return []
+        return [], []
 
     operands = []
+    seps = []
     for part in split_top_level_commas(text):
-        operands.extend(split_by_whitespace(part))
+        for j, tok in enumerate(split_by_whitespace(part)):
+            if operands:
+                seps.append(", " if j == 0 else " ")
+            operands.append(tok)
 
-    return operands
+    return operands, seps
 
 
 def extract_registers(op: str):
@@ -638,7 +649,7 @@ def parse_instruction(line, loc, bb):
     opcode = parts[0]
 
     operand_text = parts[1] if len(parts) > 1 else ""
-    raw_operands = split_operands(operand_text)
+    raw_operands, seps = split_operands(operand_text)
 
     operands = []
     regs_by_operand = []
@@ -656,6 +667,7 @@ def parse_instruction(line, loc, bb):
         loc=loc,
         raw_line=line,
         bb=bb,
+        seps=seps,
     )
 
 
