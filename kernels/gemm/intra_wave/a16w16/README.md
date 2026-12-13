@@ -84,9 +84,11 @@ The last gap is scattered SALU instructions at iteration boundaries. **amdgcnas*
 
 ### Act IV: Beyond the Loop (v9)
 
-**v9 — One Problem Outside the Loop.** With ~98% MFMA efficiency, where does the remaining performance come from? The answer lies outside the hot loop, in **L2 cache locality**.
+**v9 — Outside the Loop.** With ~98% MFMA efficiency, where does the remaining performance come from? The answer lies outside the hot loop: in **L2 cache locality**, and in the work each workgroup does before and after the loop.
 
 **The L2 locality puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from ~5M to ~4M. Lower cache traffic means lower power, higher sustained frequency, and the last few percent of TFLOPS uplift on top of v8.
+
+**The prologue and epilogue.** At small K, the fixed work per workgroup is a large share of the launch. v9 removes the runtime division from the tile mapping with a host-computed magic number. It also reorganizes the epilogue: each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. The epilogue loses all its AGPR copies, its LDS round trip and the write-back at kernel end. On MI350X this cuts an M = N = 4096, K = 512 launch by 18%; at K = 8192, where the chip is power-limited, the gain is within 1%.
 
 ### The Results
 
