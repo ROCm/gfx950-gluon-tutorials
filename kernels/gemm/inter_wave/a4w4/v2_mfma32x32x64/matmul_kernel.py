@@ -40,7 +40,7 @@ coalesce because there tileN=128 == the warp's N-span, so no gap.)
 import torch
 import triton
 import triton.language as tl
-from common import get_pids
+from common import get_pids, get_pids_magic, group_div_magic
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.experimental.gluon.language.amd import warp_pipeline_stage
@@ -78,6 +78,39 @@ def _bsc_load_split(
 
 
 @gluon.jit
+def _sigma(n):
+    """B-column permutation for the 32x32 MFMA accumulator: swap bits n4 and n8 of n. In the 32x32
+    transposed accumulator layout column bit n4 is a lane bit and n8 a register bit; after the
+    epilogue undoes sigma (_unpermute_n) n1 n2 n4 are register bits, so each lane holds 8 consecutive
+    C columns (one 16 B store). Written with divisions on n // 4 rather than bit operations so the
+    compiler can see that runs of 4 consecutive n stay contiguous (the B scales are N-contiguous in
+    memory and are loaded 4 bytes per lane)."""
+    g = n // 4
+    g = (g // 4) * 4 + (g % 2) * 2 + (g // 2) % 2
+    return g * 4 + n % 4
+
+
+@gluon.jit
+def _unpermute_n(x, layout: gl.constexpr):
+    """Undo sigma on a 128-column accumulator quadrant: T[m, n] -> T[m, sigma(n)]. Splitting N into
+    its 7 bits and swapping two only renames registers, so together with `layout` (the MFMA
+    accumulator layout with its N bits relabeled the same way) this compiles to no instructions."""
+    BM: gl.constexpr = x.shape[0]
+    gl.static_assert(x.shape[1] == 128, "sigma is applied per 128-column quadrant")
+    y = gl.reshape(x, [BM, 2, 2, 2, 2, 2, 2, 2])
+    y = gl.permute(y, [0, 1, 2, 3, 5, 4, 6, 7])
+    y = gl.reshape(y, [BM, 128])
+    return gl.convert_layout(y, layout)
+
+
+@gluon.jit
+def _mfma(a, a_sc, b, b_sc, acc):
+    return gl.amd.cdna4.mfma_scaled(
+        a=a, a_scale=a_sc, a_format="e2m1", b=b, b_scale=b_sc, b_format="e2m1", acc=acc
+    )
+
+
+@gluon.jit
 def v2_mfma32x32x64(
     a_ptr,
     b_ptr,
@@ -97,6 +130,7 @@ def v2_mfma32x32x64(
     stride_ask,  #
     stride_bsn,
     stride_bsk,  #
+    MAGIC,
     BLOCK_M: gl.constexpr,
     BLOCK_N: gl.constexpr,
     BLOCK_K: gl.constexpr,  #
@@ -105,12 +139,16 @@ def v2_mfma32x32x64(
     GRID_MN: gl.constexpr,
     NUM_XCDS: gl.constexpr,
     GROUP_SIZE_M: gl.constexpr,
+    USE_MAGIC: gl.constexpr,
 ):
     SCALE_GROUP_SIZE: gl.constexpr = 32
     NG: gl.constexpr = BLOCK_K // SCALE_GROUP_SIZE  # scale groups along K = 8
     HN: gl.constexpr = BLOCK_N // 2  # 128
 
-    pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    if USE_MAGIC:
+        pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    else:
+        pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
 
     # ---- 8-wave global-load layouts (4-wave a4w4 + 1 extra warp dim) ----
     gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
@@ -236,7 +274,9 @@ def v2_mfma32x32x64(
     a_tile_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
     a_base = a_ptr + pid_m * BLOCK_M * stride_am
 
-    offs_bn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(1, gLoadLayoutB))
+    offs_bn = _sigma(
+        gl.arange(0, BLOCK_N // 2, gl.SliceLayout(1, gLoadLayoutB))
+    )  # B rows in sigma order
     offs_bk = gl.arange(0, BLOCK_K // 2, gl.SliceLayout(0, gLoadLayoutB))
     b_tile_offsets = offs_bn[:, None] * stride_bn + offs_bk[None, :] * stride_bk
     b_base = b_ptr + pid_n * BLOCK_N * stride_bn
@@ -249,7 +289,11 @@ def v2_mfma32x32x64(
 
     # B scale offsets cover the FULL N tile ([256, 8]) in one async copy.
     offs_ks_b = gl.arange(0, NG, gl.SliceLayout(0, blocked_b_scales))
-    offs_bsn = (pid_n * BLOCK_N + gl.arange(0, BLOCK_N, gl.SliceLayout(1, blocked_b_scales))) % N
+    # Same sigma order as the B rows (sigma acts within each 128-row half). Wrap the tile start only:
+    # an elementwise `% N` would hide the 4-row runs from the compiler.
+    offs_bsn = (pid_n * BLOCK_N) % N + _sigma(
+        gl.arange(0, BLOCK_N, gl.SliceLayout(1, blocked_b_scales))
+    )
     b_sc_offsets = offs_bsn[:, None] * stride_bsn + offs_ks_b[None, :] * stride_bsk
 
     # Scalar (uniform) base-pointer deltas for the quadrant / K-buffer variants.
@@ -482,8 +526,19 @@ def v2_mfma32x32x64(
             a_scales_ptr += a_sc_k * 2
             b_scales_ptr += b_sc_k * 2
 
-    # ---- Epilogue: last 2 K-steps, drain, 4-quadrant store ----
-    gStoreLayoutC: gl.constexpr = gl.BlockedLayout([4, 8], [4, 16], [WARPS_M, WARPS_N], [1, 0])
+    # ---- Epilogue: last 2 K-steps, quadrant-major, direct stores ----
+    # Store layout: the 32x32 MFMA accumulator layout with its N bits relabeled by sigma, so each lane
+    # holds 8 consecutive C columns and stores them as one 16 B write; no LDS round trip. The
+    # accumulator spans 32 rows per lane group, so one store instruction would write only 32 B per
+    # row, and write-through stores of 32 B pieces cost SoC/HBM power; lane bit 4 (row 16) is swapped
+    # with register bit n16 (8 v_permlane16_swap per quadrant), so each store writes 16 rows x 64 B.
+    gStoreLayoutC: gl.constexpr = gl.DistributedLinearLayout(
+        reg_bases=[[0, 1], [0, 2], [0, 4], [16, 0], [64, 0]],
+        lane_bases=[[1, 0], [2, 0], [4, 0], [8, 0], [0, 16], [0, 8]],
+        warp_bases=[[0, 32], [0, 64], [32, 0]],
+        block_bases=[],
+        shape=[BLOCK_M // 2, BLOCK_N // 2],
+    )
     offs_cm = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gStoreLayoutC))
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_quad_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
@@ -492,123 +547,49 @@ def v2_mfma32x32x64(
     c_tr_base = c_tl_base + (BLOCK_N // 2) * stride_cn
     c_br_base = c_bl_base + (BLOCK_N // 2) * stride_cn
 
-    # iter iterMax-2 (b_sc_left/right for this step were prefetched at loop tail)
-    acc_tl = gl.amd.cdna4.mfma_scaled(
-        a=a_top,
-        a_scale=a_sc_top,
-        a_format="e2m1",
-        b=b_left,
-        b_scale=b_sc_left,
-        b_format="e2m1",
-        acc=acc_tl,
-    )
-    cdna4_async.wait_group(5)
+    # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 4): each quadrant
+    # runs both K steps and is stored before the next quadrant starts, so the stores overlap the
+    # remaining MFMAs. Order tl, tr, bl, br. C is stored write-through (".wt").
     l_idx = (iterMax - 2) % 2
+    g_idx = 1 - l_idx
+
+    acc_tl = _mfma(a_top, a_sc_top, b_left, b_sc_left, acc_tl)
+    cdna4_async.wait_group(2)
+    a_top_g = smemA_top.index(g_idx).load(dot_a_layout)
+    a_sc_top_g = smem_a_sc_t.index(g_idx).load(scale_a_layout)
+    b_left_g = smemB_left.index(g_idx).permute([1, 0]).load(dot_b_layout)
+    b_sc_left_g, b_sc_right_g = _bsc_load_split(
+        smem_b_sc.index(g_idx), scale_b_comb_layout, scale_b_layout, HN, NG
+    )
+    acc_tl = _mfma(a_top_g, a_sc_top_g, b_left_g, b_sc_left_g, acc_tl)
+    b_right = smemB_right.index(l_idx).permute([1, 0]).load(dot_b_layout)
+
+    c_tl = _unpermute_n(acc_tl.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
+    gl.amd.cdna4.buffer_store(c_tl, c_tl_base, c_quad_offsets, cache=".wt")
+
+    acc_tr = _mfma(a_top, a_sc_top, b_right, b_sc_right, acc_tr)
+    cdna4_async.wait_group(0)
+    b_right_g = smemB_right.index(g_idx).permute([1, 0]).load(dot_b_layout)
+    acc_tr = _mfma(a_top_g, a_sc_top_g, b_right_g, b_sc_right_g, acc_tr)
     a_bot = smemA_bot.index(l_idx).load(dot_a_layout)
     a_sc_bot = smem_a_sc_b.index(l_idx).load(scale_a_layout)
 
-    acc_bl = gl.amd.cdna4.mfma_scaled(
-        a=a_bot,
-        a_scale=a_sc_bot,
-        a_format="e2m1",
-        b=b_left,
-        b_scale=b_sc_left,
-        b_format="e2m1",
-        acc=acc_bl,
-    )
-    cdna4_async.wait_group(4)
-    b_right = smemB_right.index(l_idx).permute([1, 0]).load(dot_b_layout)
+    c_tr = _unpermute_n(acc_tr.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
+    gl.amd.cdna4.buffer_store(c_tr, c_tr_base, c_quad_offsets, cache=".wt")
 
-    acc_tr = gl.amd.cdna4.mfma_scaled(
-        a=a_top,
-        a_scale=a_sc_top,
-        a_format="e2m1",
-        b=b_right,
-        b_scale=b_sc_right,
-        b_format="e2m1",
-        acc=acc_tr,
-    )
-    cdna4_async.wait_group(3)
-    g_idx = 1 - l_idx
-    b_left = smemB_left.index(g_idx).permute([1, 0]).load(dot_b_layout)
+    acc_bl = _mfma(a_bot, a_sc_bot, b_left, b_sc_left, acc_bl)
+    a_bot_g = smemA_bot.index(g_idx).load(dot_a_layout)
+    a_sc_bot_g = smem_a_sc_b.index(g_idx).load(scale_a_layout)
+    acc_bl = _mfma(a_bot_g, a_sc_bot_g, b_left_g, b_sc_left_g, acc_bl)
 
-    acc_br = gl.amd.cdna4.mfma_scaled(
-        a=a_bot,
-        a_scale=a_sc_bot,
-        a_format="e2m1",
-        b=b_right,
-        b_scale=b_sc_right,
-        b_format="e2m1",
-        acc=acc_br,
-    )
-    cdna4_async.wait_group(2)
-    a_top = smemA_top.index(g_idx).load(dot_a_layout)
-    a_sc_top = smem_a_sc_t.index(g_idx).load(scale_a_layout)
-    b_sc_left, b_sc_right = _bsc_load_split(
-        smem_b_sc.index(g_idx), scale_b_comb_layout, scale_b_layout, HN, NG
-    )
+    c_bl = _unpermute_n(acc_bl.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
+    gl.amd.cdna4.buffer_store(c_bl, c_bl_base, c_quad_offsets, cache=".wt")
 
-    # iter iterMax-1: complete ALL four accumulators FIRST, then convert + store.
-    acc_tl = gl.amd.cdna4.mfma_scaled(
-        a=a_top,
-        a_scale=a_sc_top,
-        a_format="e2m1",
-        b=b_left,
-        b_scale=b_sc_left,
-        b_format="e2m1",
-        acc=acc_tl,
-    )
-    cdna4_async.wait_group(1)
-    a_bot = smemA_bot.index(g_idx).load(dot_a_layout)
-    a_sc_bot = smem_a_sc_b.index(g_idx).load(scale_a_layout)
+    acc_br = _mfma(a_bot, a_sc_bot, b_right, b_sc_right, acc_br)
+    acc_br = _mfma(a_bot_g, a_sc_bot_g, b_right_g, b_sc_right_g, acc_br)
 
-    acc_bl = gl.amd.cdna4.mfma_scaled(
-        a=a_bot,
-        a_scale=a_sc_bot,
-        a_format="e2m1",
-        b=b_left,
-        b_scale=b_sc_left,
-        b_format="e2m1",
-        acc=acc_bl,
-    )
-    cdna4_async.wait_group(0)
-    b_right = smemB_right.index(g_idx).permute([1, 0]).load(dot_b_layout)
-
-    acc_tr = gl.amd.cdna4.mfma_scaled(
-        a=a_top,
-        a_scale=a_sc_top,
-        a_format="e2m1",
-        b=b_right,
-        b_scale=b_sc_right,
-        b_format="e2m1",
-        acc=acc_tr,
-    )
-    acc_br = gl.amd.cdna4.mfma_scaled(
-        a=a_bot,
-        a_scale=a_sc_bot,
-        a_format="e2m1",
-        b=b_right,
-        b_scale=b_sc_right,
-        b_format="e2m1",
-        acc=acc_br,
-    )
-
-    c_tl = gl.convert_layout(
-        acc_tl.to(c_ptr.type.element_ty), layout=gStoreLayoutC, assert_trivial=False
-    )
-    gl.amd.cdna4.buffer_store(c_tl, c_tl_base, c_quad_offsets)
-    c_bl = gl.convert_layout(
-        acc_bl.to(c_ptr.type.element_ty), layout=gStoreLayoutC, assert_trivial=False
-    )
-    gl.amd.cdna4.buffer_store(c_bl, c_bl_base, c_quad_offsets)
-    c_tr = gl.convert_layout(
-        acc_tr.to(c_ptr.type.element_ty), layout=gStoreLayoutC, assert_trivial=False
-    )
-    gl.amd.cdna4.buffer_store(c_tr, c_tr_base, c_quad_offsets)
-    c_br = gl.convert_layout(
-        acc_br.to(c_ptr.type.element_ty), layout=gStoreLayoutC, assert_trivial=False
-    )
-    gl.amd.cdna4.buffer_store(c_br, c_br_base, c_quad_offsets)
+    c_br = _unpermute_n(acc_br.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
+    gl.amd.cdna4.buffer_store(c_br, c_br_base, c_quad_offsets, cache=".wt")
 
 
 def matmul_kernel_only(a, b, a_scales, b_scales, c):
@@ -625,6 +606,8 @@ def matmul_kernel_only(a, b, a_scales, b_scales, c):
     grid_m = triton.cdiv(M, BLOCK_M)
     grid_n = triton.cdiv(N, BLOCK_N)
     GRID_MN = grid_m * grid_n
+    # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
+    MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
     v2_mfma32x32x64[(GRID_MN,)](
         a,
         b,
@@ -644,6 +627,7 @@ def matmul_kernel_only(a, b, a_scales, b_scales, c):
         a_scales.stride(1),
         b_scales.stride(0),
         b_scales.stride(1),
+        MAGIC or 0,
         BLOCK_M=BLOCK_M,
         BLOCK_N=BLOCK_N,
         BLOCK_K=BLOCK_K,
@@ -652,6 +636,7 @@ def matmul_kernel_only(a, b, a_scales, b_scales, c):
         GRID_MN=GRID_MN,
         NUM_XCDS=NUM_XCDS,
         GROUP_SIZE_M=GROUP_SIZE_M,
+        USE_MAGIC=MAGIC is not None,
         num_warps=NUM_WARPS,
         # Forbid AGPRs: f32 accumulators write VGPRs directly (packs tighter, no spills).
         llvm_fn_attrs=(("amdgpu-agpr-alloc", "0,0"),),
