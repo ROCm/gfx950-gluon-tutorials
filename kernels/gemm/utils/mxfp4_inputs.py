@@ -27,6 +27,9 @@
 The quantization follows the OCP Microscaling (MX) v1.0 spec: each block of 32 values along K
 shares an e8m0 scale ``2^(floor(log2(amax)) - 2)`` (2 is the largest exponent of e2m1), and each
 value divided by the scale is rounded to the nearest e2m1 value (ties to even), saturating at 6.
+This matches Triton's ``triton_kernels`` ``downcast_to_mxfp`` with
+``DequantScaleRoundingMode.ROUND_DOWN`` (its default, ``ROUND_UP``, picks a larger scale for some
+blocks).
 A power-bound kernel's speed depends on its data (docs/benchmarking.md), so the a4w4 GEMMs time
 the same distribution as the fp16/bf16 (``randn``) and fp8 (``randn`` cast to e5m2) ones.
 """
