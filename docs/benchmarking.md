@@ -143,7 +143,9 @@ python scripts/run_timeline.py plot timeline/*.csv -o timeline/all.png   # sever
 
 The figure is one such run on MI355X (1400 W power cap), with the states of the table below
 marked. Its time axis is logarithmic, so that the first milliseconds show; `run_timeline.py` draws
-the same data on a linear and a logarithmic axis, and adds the cycles per dispatch.
+the same data on a linear and a logarithmic axis, and adds the cycles per dispatch. There is one
+dot per dispatch, and dispatches come at a steady ~5 per ms, so on the logarithmic axis the later
+states hold far more dots: 5 in state 1, ~200 in state 3, ~5,400 in the window.
 
 ![Dispatch time, GFX clock and socket power of a16w16 v9 over the first 2 s from an idle GPU, with six states marked](images/timeline_a16w16_v9.png)
 
