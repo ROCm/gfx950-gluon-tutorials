@@ -519,7 +519,7 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
 # Metadata / input helpers (adapted from flash_attention.py)
 # ---------------------------------------------------------------------------
 
-def run_gluon_attention(q, k, v, o, metadata: MetaData, scale_on_q: bool = True):
+def run_gluon_attention(q, k, v, o, metadata: MetaData, scale_on_q: bool = True, M=None):
     """Run gluon_attn_fwd on the given inputs and write output into o.
 
     Simplified tutorial kernel: non-causal self-attention (Q and K share one N_CTX),
@@ -533,7 +533,8 @@ def run_gluon_attention(q, k, v, o, metadata: MetaData, scale_on_q: bool = True)
     assert head_size & (head_size - 1) == 0, "head dim must be a power of two"
     q_strides, k_strides, v_strides, o_strides = get_strides_from_layout(q, k, v, o, metadata)
 
-    M = torch.empty((batch, nheads_q, metadata.max_seqlens_q), device=q.device, dtype=torch.float32)
+    if M is None:  # softmax statistics; pass M to reuse a buffer (bench.py rotates them)
+        M = torch.empty((batch, nheads_q, metadata.max_seqlens_q), device=q.device, dtype=torch.float32)
 
     def grid(META):
         return (nheads_q, triton.cdiv(metadata.max_seqlens_q, META['BLOCK_M']), batch)
