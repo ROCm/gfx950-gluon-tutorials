@@ -35,8 +35,9 @@ dispatch's time over a 2 s run from an idle GPU, from `rocprofv3 --kernel-trace`
 time. `scripts/calc_kernel_time.py`, which averaged every dispatch of a kernel trace, is removed:
 `graph_timer.trace_window_stats` averages the measurement window's dispatches, and
 `run_timeline.py` shows them all. `scripts/benchmark_prepared.py`, a dispatch driver for profilers
-through a pre-bound launcher, is removed too: every `bench.py --rocprof` issues the same
-back-to-back dispatches over the same sets.
+through a pre-bound launcher, is removed too, with that launcher (`scripts/prepared_kernel.py`)
+and the attention `bench.py --prepared` option that also used it: every `bench.py --rocprof`
+issues the same back-to-back dispatches over the same sets.
 
 **The tables.** The kernel READMEs' TFLOPS tables until now were measured with the old
 published-tables path above (serialized `rocprofv3` timing, the mean of the last 100 of 1000

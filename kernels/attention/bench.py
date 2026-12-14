@@ -70,8 +70,6 @@ import graph_timer  # noqa: E402
 from common import (
     _check_output,
     compute_flops,
-    get_shape_from_layout,
-    get_strides_from_layout,
     input_helper,
     sdpa_reference,
 )  # noqa: E402
@@ -127,12 +125,6 @@ def parse_args():
     )
     p.add_argument(
         "--iters", "--n-iters", dest="iters", type=int, default=1000, help="profiler mode"
-    )
-    p.add_argument(
-        "--prepared",
-        action="store_true",
-        help="rocprof mode: launch through a pre-bound PreparedKernel (scripts/prepared_kernel.py) "
-        "instead of the JIT wrapper, removing per-dispatch Python argument binding",
     )
     p.add_argument(
         "--warmup-dispatches",
@@ -212,90 +204,6 @@ def run_rocprof_iterations(args, torch_dtype, seqlens):
         )
 
 
-def make_prepared_kernel(N_CTX, args, torch_dtype):
-    """Bind the FA specialization once, for the rotating tensor sets of ``attention_sets``.
-
-    Mirrors ``run_gluon_attention``'s launch, but hoists the argument binding and
-    specialization lookup out of the dispatch loop (see ``scripts/prepared_kernel.py``).
-    The single autotune config is read off the kernel module, so the prepared launch
-    compiles the same specialization the ordinary path would have picked.
-    """
-    sys.path.insert(
-        0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts")
-    )
-    from prepared_kernel import PreparedKernel  # noqa: E402
-
-    fa = sys.modules[_FA_MODULE]
-    cfg = fa.get_gluon_cdna_autotune_configs()[0]
-    BLOCK_M, BLOCK_N = cfg.kwargs["BLOCK_M"], cfg.kwargs["BLOCK_N"]
-
-    sets = attention_sets(args, torch_dtype, N_CTX)
-    q0, k0, md0 = sets[0]["q"], sets[0]["k"], sets[0]["md"]
-    batch, nheads_q, nheads_k, head_size = get_shape_from_layout(q0, k0, md0)
-
-    runtime_argument_sets = []
-    for st in sets.sets:
-        q, k, v, o, md, L = st["q"], st["k"], st["v"], st["o"], st["md"], st["lse"]
-        strides = get_strides_from_layout(q, k, v, o, md)
-        runtime_argument_sets.append(
-            (q, k, v, md.sm_scale, L, o, *[s for grp in strides for s in grp])
-        )
-
-    prepared = PreparedKernel.create(
-        fa.gluon_attn_fwd.fn,
-        (nheads_q, triton.cdiv(N_CTX, BLOCK_M), batch),
-        runtime_argument_sets,
-        constexprs=dict(
-            **({"SCALE_ON_Q": _SCALE_ON_Q} if _SCALE_ON_Q_ARG else {}),
-            HQ=nheads_q,
-            HK=nheads_k,
-            N_CTX=N_CTX,
-            IS_CAUSAL=False,
-            BLOCK_M=BLOCK_M,
-            BLOCK_DMODEL=head_size,
-            BLOCK_N=BLOCK_N,
-        ),
-        compiler_options=dict(
-            num_warps=cfg.num_warps,
-            waves_per_eu=cfg.kwargs["waves_per_eu"],
-            llvm_fn_attrs=cfg.kwargs["llvm_fn_attrs"],
-        ),
-    )
-    return prepared, sets
-
-
-def run_prepared_iterations(args, torch_dtype, seqlens):
-    """Prepared-launch rocprof mode: --warmup-dispatches, then --iters dispatches."""
-    for N_CTX in seqlens:
-        prepared, sets = make_prepared_kernel(N_CTX, args, torch_dtype)
-        # Validate the pre-bound launch against the ordinary launcher before timing it,
-        # so a mis-bound argument list can never be reported as a fast kernel.
-        q, k, v, o, md = (sets[0][x] for x in ("q", "k", "v", "o", "md"))
-        o_ref = torch.empty_like(o)
-        launch_attention(q, k, v, o_ref, md)
-        o.zero_()
-        prepared(0)
-        torch.cuda.synchronize()
-        ok, max_diff, _ = _check_output(o, o_ref)
-        print(
-            f"[FMHA] N={N_CTX}: prepared vs ordinary launch "
-            f"{'✅ match' if ok else '❌ MISMATCH'} (max={max_diff:.2e})"
-        )
-        if not ok:
-            sys.exit(1)
-
-        for i in range(args.warmup_dispatches):
-            prepared(i)
-        torch.cuda.synchronize()
-        for i in range(args.iters):
-            prepared(i)
-        torch.cuda.synchronize()
-        print(
-            f"[FMHA] N={N_CTX}: {args.warmup_dispatches} warmup + {args.iters} prepared "
-            f"dispatches done ({prepared.slots} rotating set(s))"
-        )
-
-
 def main():
     args = parse_args()
     global _SCALE_ON_Q
@@ -312,10 +220,7 @@ def main():
 
     # 2) Rocprof mode: cold, external timing.
     if args.rocprof:
-        if args.prepared:
-            run_prepared_iterations(args, torch_dtype, seqlens)
-        else:
-            run_rocprof_iterations(args, torch_dtype, seqlens)
+        run_rocprof_iterations(args, torch_dtype, seqlens)
         return
 
     # 3) Timing (non-causal): graph replay, warm-up, measurement window.
