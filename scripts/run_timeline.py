@@ -499,12 +499,15 @@ def _plot_pm(axs, pm, log, scale, span_ms, meta, csv_path) -> None:
             lw=0,
             label="GFX clock, range over the 8 XCDs (1 ms average)",
         )
-        ax_clk.stairs([pm["clock_mhz"][i] for i in idx], edges, color=COLORS[0], lw=1.2)
+        ax_clk.stairs(
+            [pm["clock_mhz"][i] for i in idx], edges, baseline=None, color=COLORS[0], lw=1.2
+        )
     idx, edges = steps(delays["limit"])
     if idx:
         ax_clk.stairs(
             [pm["limit_mhz"][i] for i in idx],
             edges,
+            baseline=None,
             color=COLORS[1],
             lw=1.2,
             label="power controller's clock limit",
@@ -529,7 +532,12 @@ def _plot_pm(axs, pm, log, scale, span_ms, meta, csv_path) -> None:
     idx, edges = steps(delays["power"])
     if idx:
         ax_pw.stairs(
-            [pm["power_w"][i] for i in idx], edges, color=COLORS[0], lw=1.2, label="socket power"
+            [pm["power_w"][i] for i in idx],
+            edges,
+            baseline=None,
+            color=COLORS[0],
+            lw=1.2,
+            label="socket power",
         )
     cap = (meta.get("timeline") or {}).get("gpu", {}).get("power_cap_w")
     if cap:
@@ -618,6 +626,7 @@ def plot_overlay(csv_path, out, *, windows=OVERLAY_WINDOWS_MS, title=None) -> No
                 ax.stairs(
                     [100 * (pm[key][i] / ref - 1) for i in idx],
                     edges,
+                    baseline=None,
                     color=color,
                     lw=1.8,
                     zorder=2,

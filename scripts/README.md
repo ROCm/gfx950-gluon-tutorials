@@ -370,7 +370,7 @@ Runs `rocprofv3` with Advanced Thread Trace (ATT) on a Python command, then auto
 > dispatch's time is not the kernel's time under load. For a compute-bound kernel where the
 > question is the cycle-by-cycle schedule (MFMA efficiency, cycles per iteration, stalls), the
 > difference can be ignored. Take the time from `bench.py`'s timing run, never from an ATT run
-> ([`docs/benchmarking.md`](../docs/benchmarking.md) §5.7).
+> ([`docs/benchmarking.md`](../docs/benchmarking.md) §5.1).
 
 The `kernel_iteration_range` in `att_matmul.json` picks the dispatch that is traced (the others
 are not serialized unless `--att-serialize-all`). `run_perf_table.py` and `collect_perf.py` write
@@ -380,7 +380,7 @@ the new method's own run: `graph_timer.att_dispatch(result)` turns the timing ru
 the window. To trace a kernel yourself, do the same: time it once, then run the identical command
 under `rocprofv3 --att` with that dispatch number. The early dispatches of a run (the old default
 traced dispatch 15) fall inside the power-management start-up transient, at ~1.2 GHz instead of
-~1.65 GHz, which hides memory stalls (`docs/benchmarking.md` §5.7).
+~1.65 GHz, which hides memory stalls (`docs/benchmarking.md` §5.1).
 
 If `rocprofv3` fails with `AMDKFD_IOC_CREATE_QUEUE failed: Invalid argument`, the
 rocprofiler-sdk (1.4 and later) is creating its thread-trace queue through KFD on a driver too old

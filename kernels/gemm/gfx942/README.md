@@ -191,7 +191,7 @@ python ../../../scripts/run_att.py --att-output att_inter \
 
 A K=8256 dispatch takes about 0.5 ms, so the 2000 warm-up dispatches are about 1 s, and dispatch
 2001 (profiler mode has no correctness check in front) runs back to back at the power limit, past
-the start-up transient ([`docs/benchmarking.md`](../../../docs/benchmarking.md) §5.7). For
+the start-up transient ([`docs/benchmarking.md`](../../../docs/benchmarking.md) §5.1). For
 another shape, scale the warm-up to about 1 s.
 
 `process_json.py` reports the efficiency per wave; the 8-wave kernel's per-SIMD figure

@@ -10,7 +10,7 @@ compiler / Triton evolution.
 Every `bench.py`, `run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py` now times with
 [`scripts/graph_timer.py`](scripts/graph_timer.py), and every MI355X table in the kernel READMEs
 is re-measured with it. What the new method does, against the two ways the repository timed
-kernels before (why, with measurements: [`docs/benchmarking.md`](docs/benchmarking.md)):
+kernels before (the rules and why: [`docs/benchmarking.md`](docs/benchmarking.md)):
 
 | | New method (`graph_timer.py`) | Old: `bench.py` (`triton.testing.do_bench`) | Old: published tables (`run_perf_table.py --rocprof`, `fa_kernel_time.py`) |
 |---|---|---|---|
@@ -36,7 +36,11 @@ time. `scripts/calc_kernel_time.py`, which averaged every dispatch of a kernel t
 `graph_timer.trace_window_stats` averages the measurement window's dispatches, and
 `run_timeline.py` shows them all.
 
-**The tables.** {TABLES_SUMMARY}
+**The tables.** The kernel READMEs' TFLOPS tables until now were measured with the old
+published-tables path above (serialized `rocprofv3` timing, the mean of the last 100 of 1000
+dispatches), Triton `gfx950-tutorial-v3.0`, on one well-performing MI355X. They compare versions
+within a table correctly, but not with numbers taken with the new method or on another GPU.
+{TABLES_SUMMARY}
 
 ---
 
