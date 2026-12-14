@@ -58,7 +58,7 @@ the kernel touches, outputs included. `measure` captures about 20 ms of back-to-
 in a CUDA graph, reads 256 MiB to clear dirty lines, replays the graph for 0.25 s of warm-up and
 then a 1 s window, and returns the mean time per dispatch from one event pair around the window,
 TFLOPS and the percentage of the peak at the measured clock, the window's per-XCD clock, power,
-busy and power-limiter time (from the firmware metrics table on MI350/MI355X), the conditions,
+busy and power-limiter time (from the firmware metrics table on MI300X and MI350/MI355X), the conditions,
 and a pass/fail check per rule. `profile()` is the `--rocprof` profiler mode, and
 `trace_window_stats()` reads a kernel trace over a result's window.
 
@@ -84,7 +84,7 @@ dispatches from the trace by the run's start and end on the trace's clock (`CLOC
 * `<out>/<name>.json`: the bench's `TIMELINE` record (sets, graph, GPU, the run's average clock
   and power from the firmware table) and a summary (first, largest and settled dispatch time);
 * `<out>/<name>_pm.csv` (unless `--no-pm`): every 1 ms firmware metrics table from just before
-  to just after the run (`graph_timer.PmSampler`, MI350/MI355X): each tick's GFX clock (mean,
+  to just after the run (`graph_timer.PmSampler`, MI300X and MI350/MI355X): each tick's GFX clock (mean,
   lowest and highest XCD), clock limit, power, busy and power-limiter time, on the trace's time
   axis;
 * `<out>/<name>.png`: dispatch time against time, on a linear and a log time axis, with the

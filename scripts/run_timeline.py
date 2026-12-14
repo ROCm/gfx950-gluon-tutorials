@@ -45,7 +45,7 @@ These are kernel-trace times: a profiler is attached, so use the timed run
 (``graph_timer.measure``) for the number and the timeline for its shape.
 
 Unless ``run --no-pm``, the run also keeps every 1 ms firmware metrics table from just before to
-just after it (``graph_timer.PmSampler``, MI350/MI355X) in ``<out>/<name>_pm.csv``: each tick's
+just after it (``graph_timer.PmSampler``, MI300X and MI350/MI355X) in ``<out>/<name>_pm.csv``: each tick's
 GFX clock (mean, lowest and highest XCD), clock limit, power, busy and power-limiter time, on the
 trace's time axis; the plot then shows them under the dispatch times, each moved by its publishing
 delay (``estimate_alignment``). ``plot --overlay`` draws one run's dispatch time, clock and power

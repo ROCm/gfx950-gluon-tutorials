@@ -37,12 +37,14 @@ half-precision reference, and the tolerance is 4 ulps of the output type
 relative to the peak output magnitude.
 
 MI300X caveat: sustained MFMA drives the part into its 750 W cap and the clock
-drops from ~2.03 GHz to ~1.52 GHz, so absolute TFLOPS depend heavily on how long
-the benchmark has been running.  Timing therefore uses the tutorial's rules
-(scripts/graph_timer.py): graph replay of back-to-back dispatches over rotating
-inputs, a 0.25 s warm-up, then a 1 s measurement window.  `--show-clock` samples
-rocm-smi so the number can be read against the clock that produced it, and the
-torch/hipBLASLt column is measured the same way as a same-conditions reference.
+drops from 2.1 GHz to about 1.1-1.3 GHz within ~20 ms, so absolute TFLOPS depend
+heavily on how long the benchmark has been running.  Timing therefore uses the
+tutorial's rules (scripts/graph_timer.py): graph replay of back-to-back dispatches
+over rotating inputs, a 0.25 s warm-up, then a 1 s measurement window.  Every
+result reports the window's average clock and power from the firmware metrics
+table, and TFLOPS as a percentage of the peak at that clock; `--show-clock` also
+samples rocm-smi after each row.  The torch/hipBLASLt column is measured the same
+way as a same-conditions reference.
 """
 
 import argparse

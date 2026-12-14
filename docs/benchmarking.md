@@ -84,9 +84,17 @@ open-source Linux driver:
   (`structure_size`, `pad`, `mp1_ip_discovery_version`, `pmfw_version`, `pmmetrics_version`)
   followed by the firmware's table
   ([`drivers/gpu/drm/amd/include/kgd_pp_interface.h`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/include/kgd_pp_interface.h)).
-* On MI350/MI355X (MP1 13.0.12) the table is `MetricsTable_t` in
-  [`drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_12_pmfw.h`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_12_pmfw.h);
-  `pmmetrics_version` is its `SMU_METRICS_TABLE_VERSION`.
+* The table belongs to the GPU's power-management firmware, and the driver copies it unchanged,
+  so its layout depends on the GPU, not on the kernel: `mp1_ip_discovery_version` names the
+  firmware (MP1) and `pmmetrics_version` is that firmware's own table version (each MP1 numbers
+  its versions separately). On MI350/MI355X (MP1 13.0.12) the table is `MetricsTable_t` in
+  [`drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_12_pmfw.h`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_12_pmfw.h).
+  On MI300X (MP1 13.0.6) it is `MetricsTableV0_t` in
+  [`smu_v13_0_6_pmfw.h`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_6_pmfw.h)
+  (the firmware only appends fields, so its offsets hold from version 0xF to 0x11; MI300A with
+  firmware up to 0x4556900 publishes `MetricsTableV1_t` instead). The kernel only decides whether
+  the file exists and how long it is: the driver copies as many bytes as the largest table it
+  knows for that MP1.
 * The units are those
   [`smu_v13_0_12_ppt.c`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0_12_ppt.c)
   uses when it converts the table: energy in 2^-16 J, `Timestamp` in 10 ns, busy and clock
@@ -98,14 +106,14 @@ and the `...Acc` fields are running totals that it adds to on every tick, so two
 averages over the time between them. `graph_timer.PmMetrics` reads the table when the window's
 first replay starts and when its last replay ends:
 
-| Field | Offset (versions 0x14, 0x15) | Window average |
-|---|---|---|
-| `AccumulationCounter` (uint64) | 0 | ticks = difference |
-| `Timestamp` (uint64, 10 ns) | 52 | seconds = difference x 1e-8 |
-| `SocketEnergyAcc` (uint64, 2^-16 J) | 60 | power = difference x 2^-16 / seconds |
-| `GfxclkFrequencyAcc[8]` (uint64, MHz x 1024 per tick) | 168 | clock of XCD i = difference / ticks / 1024 |
-| `SocketGfxBusyAcc` (uint64, % x 1024 per tick) | 384 | busy % = difference / 1024 / ticks |
-| `PptResidencyAcc` (uint32, ticks) | 448 | power-limited % = 100 x difference / ticks |
+| Field | MI350/MI355X offset (0x14, 0x15) | MI300X offset (0xF-0x11) | Window average |
+|---|---|---|---|
+| `AccumulationCounter` (ticks) | 0 (uint64) | 0 (uint32, wraps after 49.7 days) | ticks = difference |
+| `Timestamp` (uint64, 10 ns) | 52 | 52 | seconds = difference x 1e-8 |
+| `SocketEnergyAcc` (uint64, 2^-16 J) | 60 | 60 | power = difference x 2^-16 / seconds |
+| `GfxclkFrequencyAcc[8]` (uint64, MHz x 1024 per tick) | 168 | 180 | clock of XCD i = difference / ticks / 1024 |
+| `SocketGfxBusyAcc` (uint64, % x 1024 per tick) | 384 | 1288 | busy % = difference / 1024 / ticks |
+| `PptResidencyAcc` (uint32, ticks) | 448 | 1352 | power-limited % = 100 x difference / ticks |
 
 The offsets of another table version come from the header itself:
 
@@ -121,7 +129,8 @@ int main(void) {
 
 `GfxclkFrequencyAcc` is the **effective** clock, the one the kernel's cycles run at: on MI355X it
 matched each XCD's `GRBM_COUNT` counter rate (read with rocprofiler-sdk device counting) to
-0.1 MHz, under load and at idle. It is not the power limiter's target
+0.1 MHz, under load and at idle. On MI300X it matched the rate of the GFX clock against the
+100 MHz realtime clock that an ATT trace records (`realtime.json`) to 0.2% under load. It is not the power limiter's target
 (`GfxclkFrequencyLimit`): under load the effective clock sat 8-24% below it. The "current" fields of the same
 table (`SocketPower`, `GfxclkFrequency`), which `amd-smi` reports, are filtered with a ~100 ms
 time constant and read at one instant; the accumulators need no filtering.

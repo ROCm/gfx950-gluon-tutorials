@@ -365,26 +365,34 @@ def run_environment() -> dict:
 
 
 class PmMetrics:
-    """Window averages from the power-management firmware's metrics table (MI350/MI355X).
+    """Window averages from the power-management firmware's metrics table (MI300X, MI350/MI355X).
 
     ``/sys/bus/pci/devices/<bdf>/pm_metrics`` is readable without root. Every field follows from
     the open-source Linux amdgpu driver:
 
     * the file is ``struct amdgpu_pm_metrics``: a 16-byte ``struct amdgpu_pmmetrics_header``
       (structure_size, pad, mp1_ip_discovery_version, pmfw_version, pmmetrics_version), then the
-      firmware's table (drivers/gpu/drm/amd/include/kgd_pp_interface.h);
-    * on MI350/MI355X (MP1 13.0.12) the table is ``MetricsTable_t`` in
-      drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_12_pmfw.h, versions 0x14 and 0x15 have
-      the offsets below (compile ``offsetof(MetricsTable_t, field)`` against the header to check
-      another version);
-    * units as smu_v13_0_12_ppt.c converts them: energy in 2^-16 J, Timestamp in 10 ns, clock and
-      busy accumulators in Q10 (x 1024).
+      firmware's table, copied as the firmware wrote it (drivers/gpu/drm/amd/include/
+      kgd_pp_interface.h; smu_v13_0_6_get_pm_metrics in smu_v13_0_6_ppt.c);
+    * the table is defined by the GPU's power-management firmware, so the layout is chosen by the
+      MP1 IP version and the table version together (each MP1 numbers its versions separately):
+      on MI350/MI355X (MP1 13.0.12) it is ``MetricsTable_t`` in
+      drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_12_pmfw.h, versions 0x14 and 0x15; on
+      MI300X (MP1 13.0.6) it is ``MetricsTableV0_t`` in smu_v13_0_6_pmfw.h, versions 0xF to
+      0x11 (the firmware only appends fields, so these offsets hold across them). Compile
+      ``offsetof(<table>, field)`` against the header to check another version. MI300A shares
+      MP1 13.0.6, but with firmware up to 0x4556900 it publishes ``MetricsTableV1_t``
+      (smu_v13_0_6_get_metrics_version), which is not decoded;
+    * units as smu_v13_0_12_ppt.c converts them, the same on both: energy in 2^-16 J, Timestamp in
+      10 ns, clock and busy accumulators in Q10 (x 1024).
 
     The firmware updates the table once per millisecond ("tick", counted by AccumulationCounter)
     and adds each XCD's GFX clock and the socket's busy percentage to running totals, so two reads
     give exact averages over the time between them. The clock is the effective clock, the one the
-    kernel's cycles run at (it matches each XCD's GRBM_COUNT counter rate to 0.1 MHz), not the
-    power limiter's target. The driver re-reads the table on every read of the file (about 70 us).
+    kernel's cycles run at (on MI355X it matches each XCD's GRBM_COUNT counter rate to 0.1 MHz; on
+    MI300X, the rate of the GFX clock against the 100 MHz realtime clock in an ATT trace to 0.2%),
+    not the power limiter's target. The driver re-reads the table on every read of the file
+    (about 70 us).
     """
 
     HEADER = struct.Struct("<HHIII")
@@ -399,21 +407,47 @@ class PmMetrics:
         "limit": (92, "I"),  # GfxclkFrequencyLimit: MHz x 1024, filtered (see PmSampler)
         "temp": (8, "I"),  # MaxSocketTemperature: degrees C x 1024
     }
-    LAYOUTS = {0x14: LAYOUT_13_0_12, 0x15: LAYOUT_13_0_12}
-    TABLE_BYTES = 1284
+    # MetricsTableV0_t: the same fields and units at other offsets, and a 32-bit tick counter
+    LAYOUT_13_0_6 = {
+        "acc": (0, "I"),  # AccumulationCounter: ticks (wraps after 49.7 days)
+        "ts": (52, "Q"),
+        "energy": (60, "Q"),
+        "clkacc": (180, "8Q"),
+        "busyacc": (1288, "Q"),
+        "ppt": (1352, "I"),
+        "limit": (104, "I"),
+        "temp": (4, "I"),
+    }
+    # (MP1 IP version >> 8, table version): (layout, sizeof the table)
+    LAYOUTS = {
+        (0x0D000C, 0x14): (LAYOUT_13_0_12, 1284),
+        (0x0D000C, 0x15): (LAYOUT_13_0_12, 1284),
+        (0x0D0006, 0x0F): (LAYOUT_13_0_6, 2268),
+        (0x0D0006, 0x10): (LAYOUT_13_0_6, 2268),
+        (0x0D0006, 0x11): (LAYOUT_13_0_6, 2268),
+    }
 
     def __init__(self, bdf: str):
         self.path = f"/sys/bus/pci/devices/{bdf}/pm_metrics"
         self.layout = None
         self.version = None
+        self.mp1 = None
         self.pmfw = None
         try:
             raw = self._raw()
-            size, _, _, pmfw, version = self.HEADER.unpack_from(raw, 0)
+            size, _, mp1, pmfw, version = self.HEADER.unpack_from(raw, 0)
             self.version = version
+            self.mp1 = ".".join(str((mp1 >> s) & 0xFF) for s in (24, 16, 8))
             self.pmfw = ".".join(str((pmfw >> s) & 0xFF) for s in (24, 16, 8, 0))
-            if version in self.LAYOUTS and size >= self.HEADER.size + self.TABLE_BYTES:
-                self.layout = self.LAYOUTS[version]
+            layout, table_bytes = self.LAYOUTS.get((mp1 >> 8, version), (None, 0))
+            old_mi300a = (
+                mp1 >> 8 == 0x0D0006
+                and pmfw <= 0x4556900
+                and "MI300A" in (_read(f"/sys/bus/pci/devices/{bdf}/product_name") or "")
+            )
+            if layout and size >= self.HEADER.size + table_bytes and not old_mi300a:
+                self.layout = layout
+                self.acc_mod = 2 ** (8 * struct.calcsize(layout["acc"][1]))
         except (OSError, struct.error):
             pass
 
@@ -436,13 +470,16 @@ class PmMetrics:
         for key, (off, fmt) in self.layout.items():
             v = struct.unpack_from("<" + fmt, b, self.HEADER.size + off)
             out[key] = v if len(v) > 1 else v[0]
+        out["acc_mod"] = self.acc_mod
         return out
 
     @staticmethod
     def average(r0, r1) -> dict | None:
-        if r0 is None or r1 is None or r1["acc"] <= r0["acc"]:
+        if r0 is None or r1 is None:
             return None
-        ticks = r1["acc"] - r0["acc"]
+        ticks = (r1["acc"] - r0["acc"]) % r1["acc_mod"]  # the counter wraps
+        if not ticks:
+            return None
         seconds = (r1["ts"] - r0["ts"]) * 1e-8
         xcd = [(c1 - c0) / ticks / 1024 for c0, c1 in zip(r0["clkacc"], r1["clkacc"])]
         return {
@@ -706,7 +743,7 @@ def measure(
         "sets_target": sets.target,
         "sets_memory_limited": sets.memory_limited,
         "fill": sets.fill,
-        "pm_table": {"version": pm.version, "pmfw": pm.pmfw, "decoded": pm.ok},
+        "pm_table": {"mp1": pm.mp1, "version": pm.version, "pmfw": pm.pmfw, "decoded": pm.ok},
         "window_trace_ns": [w0, w1],  # trace_clock_ns
         "gpu": gpu,
         "software": software_info(),
@@ -817,7 +854,7 @@ def timeline(
         "set_mib": sets.set_bytes / MIB,
         "sets_cold": sets.cold,
         "fill": sets.fill,
-        "pm_table": {"version": pm.version, "pmfw": pm.pmfw, "decoded": pm.ok},
+        "pm_table": {"mp1": pm.mp1, "version": pm.version, "pmfw": pm.pmfw, "decoded": pm.ok},
         "pm_ticks": pm_ticks,
         "gpu": gpu,
         "software": software_info(),
@@ -881,8 +918,8 @@ def checks(r: dict) -> list[dict]:
     add(
         "clock measured",
         r["clock_mhz"] is not None,
-        f"firmware table version {r['pm_table']['version']}"
-        + ("" if r["pm_table"]["decoded"] else " not decoded (MI350/MI355X only)"),
+        f"firmware table version {r['pm_table']['version']} (MP1 {r['pm_table']['mp1']})"
+        + ("" if r["pm_table"]["decoded"] else " not decoded (MI300X and MI350/MI355X are)"),
     )
     return out
 
