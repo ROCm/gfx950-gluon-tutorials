@@ -28,6 +28,7 @@ The first group drives the GEMM kernels; the second belongs to
 | [`gen_performance_chart.py`](#gen_performance_chartpy) | regenerate the a16w16 v0→v9 performance chart |
 | [`plot_perf_summary.py`](#plot_perf_summarypy) | regenerate the GEMM 4-wave-vs-8-wave summary chart |
 | [`plot_scheduling_models.py`](#plot_scheduling_modelspy) | regenerate the three scheduling-model diagrams in `gemm/README.md` |
+| [`plot_maturity_radar.py`](#plot_maturity_radarpy) | regenerate the optimization-maturity radar in each GEMM kernel README |
 
 **Attention**
 
@@ -167,6 +168,14 @@ Regenerates the three scheduling-model diagrams in `kernels/gemm/README.md` §1 
 same SIMD0 workload (2 regions of 4 MFMA, each needing 2 `ds_read` and issuing 2
 `buffer_load`), so the drawings are directly comparable.
 
+## plot_maturity_radar.py
+
+Regenerates `images/maturity_radar.png` in each GEMM kernel directory (the a16w16 v0-v9 journey,
+a8w8, a4w4, and the inter-wave kernels): a radar of six scores from 1 (naive) to 5 (optimal):
+codegen, global latency, LDS latency, LDS bank conflicts, scheduling and L2 locality, plus a
+seventh, clock frequency, for the inter-wave a4w4 series. The scores are a `SCORES` table inside
+the script.
+
 ## install_att_decoder.sh
 
 One-shot installer for the [`rocprof-trace-decoder`](https://github.com/ROCm/rocprof-trace-decoder)
@@ -303,17 +312,6 @@ dispatch after the warm-up is dispatch number `--warmup-dispatches + 2` of the k
 1 s of warm-up dispatches reaches the same back-to-back state (see [`run_att.py`](#run_attpy)).
 Do not set `AMD_SERIALIZE_KERNEL`: it puts a host round trip before every dispatch and changes the
 power state the kernel runs in ([`docs/benchmarking.md`](../docs/benchmarking.md)).
-
-[`benchmark_prepared.py`](benchmark_prepared.py) is the same kind of dispatch driver for the
-final intra- and inter-wave kernels through a pre-bound launcher
-([`prepared_kernel.py`](prepared_kernel.py)); it issues `--warmup + --iters` dispatches and times
-nothing:
-
-```bash
-rocprofv3 --pmc SQ_INSTS_VALU SQ_INSTS_MFMA -f csv -d counters -- \
-  python scripts/benchmark_prepared.py --route intra --kernel a16w16 --version 9 --dtype bf16 \
-  --K 8192 --sets 3 --warmup 10 --iters 100
-```
 
 ## run_counter_collection.py
 
