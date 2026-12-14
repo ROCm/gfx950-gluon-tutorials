@@ -8,8 +8,9 @@ compiler / Triton evolution.
 ## Unreleased — one timing method for every `bench.py`
 
 Every `bench.py`, `run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py` now times with
-[`scripts/graph_timer.py`](scripts/graph_timer.py), and every MI355X table in the kernel READMEs
-is re-measured with it. What the new method does, against the two ways the repository timed
+[`scripts/graph_timer.py`](scripts/graph_timer.py), and every MI355X table in the kernel READMEs,
+and every MI300X number in [`kernels/gemm/gfx942/`](kernels/gemm/gfx942/README.md), is re-measured
+with it. What the new method does, against the two ways the repository timed
 kernels before (the rules and why: [`docs/benchmarking.md`](docs/benchmarking.md)):
 
 | | New method (`graph_timer.py`) | Old: `bench.py` (`triton.testing.do_bench`) | Old: published tables (`run_perf_table.py --rocprof`, `fa_kernel_time.py`) |
@@ -22,7 +23,7 @@ kernels before (the rules and why: [`docs/benchmarking.md`](docs/benchmarking.md
 | Warm-up | 0.25 s of replays, then a 1 s window: past the start-up dip (~50 ms) and the slower steps a few kernels take until ~0.25 s; the GPU is at its power limit through the window | 25 ms and 100 ms, converted to call counts from a 5-call estimate that a one-time stall inflates: ~60 timed calls, 13-28 ms into the load, inside the start-up dip | 1 dispatch; the idle gaps keep the GPU below its power limit (~1025 W of 1400 W, ~2070 MHz instead of ~1620 MHz back to back) |
 | Profiler | none in the timed run, and the result checks it | none | the timed run is the profiled run |
 | ATT (MFMA efficiency) | the new method's own timed run (graph replay, rotating sets) under `rocprofv3 --att`, tracing the dispatch in the middle of the window, at ~1.65 GHz like the rest of the window. ATT serializes that dispatch (a ~0.1 ms idle gap before it), so read its cycle counts, not its time | — | dispatch 15, 2.8 ms into the load, in the start-up power transient at 1.1-1.3 GHz, on one input set already in cache: memory stalls barely show (a16w16 v9 98.3% in-loop, against 93.5-95% in the window); without `--rocprof` the TFLOPS came from the `do_bench` run inside the ATT-profiled process |
-| Clock and power | the window's per-XCD effective GFX clock, power, busy and power-limiter time from the firmware metrics table (MI350/MI355X); TFLOPS also as a percentage of the peak at that clock | not recorded | not recorded |
+| Clock and power | the window's per-XCD effective GFX clock, power, busy and power-limiter time from the firmware metrics table (MI300X and MI350/MI355X); TFLOPS also as a percentage of the peak at that clock | not recorded | not recorded |
 | Conditions | input fill, sets, GPU (PCI address, serial number), power cap, clock settings, warm-up and window, versions, and a pass/fail check per rule, in every result (`RESULT` JSON line, `--result-json`) | not recorded | not recorded |
 | Triton cache | each run compiles into a private cache, and so does `occ.sh` | the user's cache | `run_perf_table.py` and `occ.sh` deleted `~/.triton/cache` |
 | a16w16 v9 `llir+amdgcnas`, 4096x4096x8192 fp16, one MI355X, 3 runs each | **183.0 us, 1502 TFLOPS** (runs 182.8, 183.4, 182.9) | 201.3 us, 1366 TFLOPS: -9.1% (runs 201.1, 197.7, 205.1) | 176.9 us, 1554 TFLOPS: +3.5% (runs 176.9, 176.9, 176.8) |

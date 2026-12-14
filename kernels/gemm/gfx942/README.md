@@ -76,30 +76,34 @@ dispatches for an external `rocprofv3` (counters, thread trace) without timing t
 ## 3. Results
 
 MI300X (gfx942), 304 CUs, ROCm 7.2, Triton `gfx950-tutorial-v3.1`. M=4096, N=4864
-with K swept (§3.1 discusses how the shape matters). TFLOPS in this section were taken with the
-repository's earlier timing path, as were the gfx950 tables: `bench.py --rocprof` ran
-1000 dispatches over 512 MB of rotating buffers under `rocprofv3 --kernel-trace`
-with `AMD_SERIALIZE_KERNEL=3`, and the kernel duration was averaged over every
-dispatch. They have not been re-measured with the new method. `bench.py` now times with the
-tutorial's method ([`docs/benchmarking.md`](../../../docs/benchmarking.md), which explains why
-serialized, short runs read differently); to repeat a row:
+with K swept (§3.1 discusses how the shape matters). TFLOPS come from `bench.py`, which times
+with the tutorial's method ([`docs/benchmarking.md`](../../../docs/benchmarking.md)): back-to-back
+dispatches by graph replay over rotating inputs, a 0.25 s warm-up, then a 1 s window, whose
+average clock and power `bench.py` reads from the firmware metrics table. To repeat a row:
 
 ```bash
 python bench.py -k inter_wave --K 8256 --dtype fp16
 ```
 
-hipBLASLt is timed the same way through `torch.matmul` on the same operands
-(`-k torch`; its kernel names start with `Cijk`). Each bar is the median of 3
-rounds (5 at K=8256), a round running every configuration back to back.
+hipBLASLt is timed the same way, through `torch.matmul` on the same operands (the `torch`
+column). Each bar is the median of 3 rounds (5 at K=8256), a round being one `bench.py` run over
+every configuration back to back; rounds agree to within 2.1% (4.9% at K=8256).
 
 ![fp16 TFLOPS](images/perf_fp16.svg)
 
 ![bf16 TFLOPS](images/perf_bf16.svg)
 
-**inter_wave wins 7 of 8 points** and beats hipBLASLt on all 8, by 2.1% to 12.4%;
-it loses fp16 K=8256 (637.8 vs 653.7), the noisiest shape, where rounds spread by up
-to 5.7%. intra_wave beats hipBLASLt on 6 of 8, by up to 10.8%, and loses at K=2112
-(by 1.4% in fp16 and 2.4% in bf16).
+**Both kernels beat hipBLASLt at all 8 points**, intra_wave by 5.3% to 11.4% and inter_wave
+by 6.8% to 10.0%. Between the two kernels it is close: inter_wave leads at K=2112 and K=4160
+(by 0.2% to 2.5%) and at fp16 K=16448 (0.9%), intra_wave at K=8256 (1.2% and 1.9%, the noisiest
+shape) and at bf16 K=16448 (1.3%).
+
+**Every point runs at the 750 W cap**, with the power limiter active for the whole window, so
+the kernels differ in the clock they get. inter_wave runs 7–10% below intra_wave's clock (for
+example 1082 against 1175 MHz at fp16 K=4160), hipBLASLt in between. At its own clock inter_wave
+reaches 81–94% of the matrix unit's peak, intra_wave 73–86% and hipBLASLt 73–83%: the 8-wave
+kernel spends more energy per clock, and under the cap its better loop goes mostly into a lower
+clock rather than more TFLOPS.
 
 In-loop **per-SIMD** MFMA efficiency (ATT, §3.3) moves with neither dtype nor K:
 **90.8–90.9%** for intra_wave and **99.6–99.8%** for inter_wave (98.1–98.6% at
@@ -107,31 +111,32 @@ K=8256). The matrix unit is a per-SIMD resource, so the 8-wave kernel's per-wave
 fraction doubles for its two co-resident waves. At ~99.7% the 8-wave loop is
 essentially at the matrix-unit ceiling; [`intra_wave/README.md`](intra_wave/README.md)
 shows via ablation that most of the 4-wave kernel's gap is `ds_write` the MFMA
-stream cannot hide.
+stream cannot hide. The percentages of peak above are lower than these because they also count
+the prologue, the epilogue and the time between dispatches.
 
 ### 3.1 How the shape affects performance
 
 This tutorial is about the inner loop: how close each kernel's main loop gets to the
 matrix unit's peak, the efficiency figures above. Whole-kernel TFLOPS also depend on
-the problem shape, through effects that live outside that loop. Same timing path,
-fp16, median of 3 interleaved rounds:
+the problem shape, through effects that live outside that loop. Same timing, fp16, median of
+3 interleaved rounds:
 
 | M×N×K | intra_wave TF | inter_wave TF | hipBLASLt TF |
 |---|---|---|---|
-| 4096×4096×4096 | 598.8 | 573.5 | 513.4 |
-| 4096×4864×4096 | 650.9 | 643.1 | 586.6 |
-| 4096×4864×4160 | 657.8 | 678.5 | 607.6 |
-| 4096×4096×8192 | 614.2 | 592.3 | 543.7 |
-| 4096×4864×8192 | 655.1 | 640.8 | 449.8 |
-| 4096×4864×8256 | 628.9 | 634.9 | 592.6 |
+| 4096×4096×4096 | 559.5 | 535.3 | 484.5 |
+| 4096×4864×4096 | 585.9 | 587.7 | 520.8 |
+| 4096×4864×4160 | 588.4 | 595.1 | 546.8 |
+| 4096×4096×8192 | 584.7 | 563.3 | 531.3 |
+| 4096×4864×8192 | 606.5 | 605.3 | 438.9 |
+| 4096×4864×8256 | 598.5 | 580.9 | 548.3 |
 
 **M and N: tile quantization.** With a 256x256 tile and one workgroup per CU (LDS is
 full at 64 KB), 4096x4864 is a 16 x 19 = **304-workgroup** grid, exactly the MI300X CU
 count, while 4096x4096 gives 256 workgroups and leaves 48 CUs idle for the whole
-kernel. The full grid is worth +8.7% / +6.7% to intra_wave and +12.1% / +8.2% to
-inter_wave (K = 4096 / 8192), less than its 19% more work, because the idle CUs leave
-power under the 750 W cap and the busy ones clock higher (inter_wave runs at 1.48
-GHz at 4096×4096×8192 and 1.34 GHz at 4096×4864×8192). This is a property of the grid,
+kernel. The full grid is worth +4.7% / +3.7% to intra_wave and +9.8% / +7.5% to
+inter_wave (K = 4096 / 8192), much less than its 19% more work, because the idle CUs leave
+power under the 750 W cap and the busy ones clock higher (inter_wave runs at 1276 MHz at
+4096×4096×8192 and 1101 MHz at 4096×4864×8192). This is a property of the grid,
 not of the loop, and other algorithms address it: Stream-K, for example, splits the
 K loop of the leftover tiles across CUs so a grid that does not divide the machine
 still keeps every CU busy.
@@ -141,34 +146,34 @@ why K=2112 reads lowest in §3, and a power-of-two K makes A's row stride a powe
 two (K=4096 -> 8192 B), so the rows of a tile map to the same cache sets. Here
 `4160 = 65 x 64` and `8256 = 129 x 64` keep K a multiple of `BLOCK_K` but make the
 stride an odd multiple of the 128 B line. For these kernels the stride effect is
-small, +1.1% for intra_wave and +5.5% for inter_wave from K = 4096 to 4160, and does not
-show at K ≈ 8192; hipBLASLt is far more sensitive (449.8 TFLOPS at K = 8192 against
-592.6 at K = 8256). Both K effects are outside the loop too, and are handled the same
-way, by the work decomposition (Stream-K, split-K) and by the data layout, rather
-than by the loop's schedule. The benchmark shapes are chosen so that neither effect
-clouds the comparison of the loops.
+small, +0.4% for intra_wave and +1.3% for inter_wave from K = 4096 to 4160, and at
+K ≈ 8192 the power-of-two K is not slower (K = 8256, the noisiest shape, reads 1.3% and
+4.0% lower); hipBLASLt is far more sensitive (438.9 TFLOPS at K = 8192 against 548.3 at
+K = 8256). Both K effects are outside the loop too, and are handled the same way, by the
+work decomposition (Stream-K, split-K) and by the data layout, rather than by the
+loop's schedule. The benchmark shapes are chosen so that neither effect clouds the
+comparison of the loops.
 
 ### 3.2 GROUP_SIZE_M
 
 At this grid each XCD gets 304/8 = 38 workgroups, so the tutorial's model
 (minimise `GM + ceil(38/GM)`) predicts GM = 5, 6 or 8 at f = 13, with GM = 4 just
 behind at 14 and GM = 1/2/16 far worse at 39/21/19. Measured with
-`bench.py --sweep-gm`, median of 4 runs at 4096x4864x4160 fp16:
+`bench.py --sweep-gm`, median of 3 runs at 4096x4864x4160 fp16:
 
 | GM | f(GM) | intra_wave | inter_wave |
 |---|---|---|---|
-| 1 | 39 | 648.6 | 671.8 |
-| 2 | 21 | 648.8 | 672.7 |
-| 4 | 14 | 657.7 | 681.6 |
-| 5 | 13 | 655.5 | 678.2 |
-| 6 | 13 | 657.5 | 683.3 |
-| 8 | 13 | 656.5 | 681.6 |
-| 16 | 19 | 650.1 | 673.7 |
+| 1 | 39 | 577.9 | 587.3 |
+| 2 | 21 | 575.1 | 584.2 |
+| 4 | 14 | 583.1 | 592.5 |
+| 5 | 13 | 580.3 | 587.8 |
+| 6 | 13 | 582.5 | 590.7 |
+| 8 | 13 | 581.7 | 591.2 |
+| 16 | 19 | 573.4 | 583.4 |
 
-The model separates the bad choices correctly — GM = 1, 2 and 16 cost 1.2-1.7% —
-but GM = 4 through 8 are within 0.8% of each other. **`GROUP_SIZE_M = 4` is
-kept**; anything in 4-8 is equivalent here. (These are `triton.testing.do_bench` numbers, taken
-before `bench.py` moved to the graph-replay protocol.)
+The model separates the bad choices correctly — GM = 1, 2 and 16 cost 0.9-1.7% —
+but GM = 4 through 8 are within 0.8% of each other, inside the 0.6-1.8% spread between
+runs. **`GROUP_SIZE_M = 4` is kept**; anything in 4-8 is equivalent here.
 
 ### 3.3 ATT traces
 
@@ -329,8 +334,9 @@ the whole difference between the two kernels:
 | LDS refill | per half-tile, one region after its last read | whole tensors, late in the body |
 | ceiling | `ds_write` issue cost the MFMA stream cannot absorb | ~99.7% per-SIMD; barriers and write turnaround |
 
-The 4-wave kernel is the more instructive read and the 8-wave one is the faster
-kernel. Both READMEs assume this section.
+The 4-wave kernel is the more instructive read and the 8-wave one has the more efficient
+loop, though under the 750 W cap the two finish within 2.5% of each other (§3). Both READMEs
+assume this section.
 
 ## 5. The MFMA scheduler on gfx942
 
@@ -360,6 +366,7 @@ K-iteration / per-SIMD in-loop MFMA efficiency):
 | scheduler off (`--schedule-hint ""`) | 5867.2 / 69.8% | 5870.9 / 69.8% | 5872.6 / 69.7% | 5873.2 / 69.7% |
 | **scheduler on** | **4506.4 / 90.9%** | **4507.3 / 90.9%** | **4507.6 / 90.9%** | **4507.8 / 90.9%** |
 
-That is +11.1% to +12.2% TFLOPS in fp16 and +12.8% to +14.1% in bf16, paired within
-each round of §3. In the other direction, adding the gfx942 model left every gfx950
-kernel that uses the pass byte-identical.
+That is +7.6% to +8.1% TFLOPS in fp16 and +8.6% to +11.7% in bf16, paired within each round of
+§3: less than the 23% fewer cycles, because the scheduled loop draws more power and runs at a
+lower clock under the cap (1175 against 1384 MHz at fp16 K=4160). In the other direction, adding
+the gfx942 model left every gfx950 kernel that uses the pass byte-identical.
