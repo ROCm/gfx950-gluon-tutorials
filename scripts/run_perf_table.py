@@ -267,7 +267,9 @@ def run_timing(
     return result, trace_us
 
 
-def run_att_steady(work_dir, kernel_name, bench_args, env, timing, kernel_type, timing_cli):
+def run_att_steady(
+    work_dir, kernel_name, bench_args, env, timing, kernel_type, timing_cli, summary=False
+):
     """MFMA efficiency from ATT on one dispatch in the middle of the new method's timed window.
 
     The same bench.py command as the timing run (graph replay, 0.25 s warm-up, 1 s window) runs
@@ -276,8 +278,13 @@ def run_att_steady(work_dir, kernel_name, bench_args, env, timing, kernel_type, 
     limit, as timed. ATT serializes the traced dispatch (it waits ~0.1 ms for the queue to drain):
     read its cycle counts (MFMA efficiency), not its duration. This script used to trace dispatch
     15, ~3 ms into the load, in the start-up power transient at ~1.2 GHz instead of ~1.6 GHz.
+
+    Returns the per-wave MFMA efficiency string, or with ``summary`` the whole dict
+    ``process_json.py`` printed (loop ratio, cycles per iteration, ...) plus ``dispatch``.
     """
     dispatch = graph_timer.att_dispatch(timing)
+    # run_att.py decodes the first ui_* directory it finds in the output, so start from none.
+    clean_caches(work_dir)
     write_att_config(kernel_name, work_dir, kernel_type=kernel_type, iteration=dispatch)
     cmd = [
         sys.executable,
@@ -303,7 +310,26 @@ def run_att_steady(work_dir, kernel_name, bench_args, env, timing, kernel_type, 
             print(f"    {line}")
         return None
     print(f"  ATT: dispatch {dispatch} (middle of the timed window), MFMA efficiency {eff}")
+    if summary:
+        info = parse_att_summary(combined)
+        if info is not None:
+            info["dispatch"] = dispatch
+        return info
     return eff
+
+
+def parse_att_summary(output):
+    """The JSON object process_json.py prints last (its lines ``{`` ... ``}``), or None."""
+    lines = output.splitlines()
+    try:
+        start = len(lines) - 1 - lines[::-1].index("{")
+        end = lines.index("}", start)
+    except ValueError:
+        return None
+    try:
+        return json.loads("\n".join(lines[start : end + 1]))
+    except json.JSONDecodeError:
+        return None
 
 
 def parse_mfma_efficiency(output):

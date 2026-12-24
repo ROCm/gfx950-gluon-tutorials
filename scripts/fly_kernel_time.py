@@ -42,6 +42,10 @@ were taken at ROCm/FlyDSL `63eb891` (v0.2.4-26-g63eb891).
     python scripts/fly_kernel_time.py --seqlen 16384
     python scripts/fly_kernel_time.py --seqlen 16384 --causal 1     # ~half the FLOPs
 
+`--att` adds an ATT run of the same dispatch loop that traces the dispatch in the middle of the
+window, for the in-loop MFMA efficiency, loop fraction and cycles per iteration
+(`fa_kernel_time.py --att` reports the same for ours).
+
 `--eager-rescale` selects the fmha_v3-equivalent path; the remaining flags expose the
 builder's other performance knobs, all of which default to FlyDSL's own tuned values (see
 `FLASH_ATTN_FUNC_KERNEL_CONFIG` in its `tests/kernels/test_flash_attn_fwd.py`).
@@ -79,6 +83,11 @@ def parse_args():
     p.add_argument("--stagger", type=int, default=1)
     p.add_argument("--waves-per-eu", type=int, default=2)
     p.add_argument("--daz", type=int, default=1)
+    p.add_argument(
+        "--att",
+        action="store_true",
+        help="also trace the dispatch in the middle of the window with ATT (needs the decoder)",
+    )
     p.add_argument("--_inner", action="store_true", help=argparse.SUPPRESS)
     graph_timer.add_timing_args(p, timeline=False)
     return p.parse_args()
@@ -158,6 +167,49 @@ def dispatch_loop(a):
     print(f"WINDOW {protocol.warmup_s} {protocol.window_s} 1", flush=True)
 
 
+def run_att(inner, before_loop, warmup_s, window_s, mean_us):
+    """ATT on the dispatch in the middle of the window, in a run of the same dispatch loop.
+
+    The loop is paced by the host clock, so the dispatch that falls mid-window follows from the
+    mean kernel time just measured (as ``graph_timer.att_dispatch`` does for bench.py). Only that
+    dispatch is serialized; read its cycle counts, not its duration.
+    """
+    import json
+    import math
+
+    from run_perf_table import parse_att_summary
+
+    dispatch = before_loop + math.ceil((warmup_s + window_s / 2) * 1e6 / mean_us) + 1
+    work = os.path.join(HERE, f".fly_att_{os.getpid()}")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    job = {
+        "kernel_include_regex": KERNEL,
+        "kernel_exclude_regex": "",
+        "kernel_iteration_range": f"[{dispatch}]",
+        "advanced_thread_trace": True,
+        "att_target_cu": 0,
+        "att_shader_engine_mask": "0xF",
+        "att_simd_select": "0xF",
+        "att_buffer_size": "0x60000000",
+    }
+    with open(os.path.join(work, "att_matmul.json"), "w") as f:
+        json.dump({"jobs": [job]}, f, indent=4)
+    cmd = [sys.executable, os.path.join(HERE, "run_att.py"), "--att-output", "tmp", *inner]
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=work)
+    att = parse_att_summary(proc.stdout + "\n" + proc.stderr)
+    shutil.rmtree(work, ignore_errors=True)
+    if proc.returncode != 0 or att is None:
+        tail = (proc.stdout + proc.stderr).strip().splitlines()[-5:]
+        sys.exit("fly_kernel_time: ATT run failed:\n  " + "\n  ".join(tail))
+    per_wave = float(att["mfma efficiency"].rstrip("%"))
+    print(
+        f"    ATT, dispatch {dispatch}: in-loop MFMA efficiency {per_wave * 2:.1f}% per SIMD "
+        f"(per wave {per_wave:.2f}% x 2), {att['loop_ratio']} of the kernel in the loop, "
+        f"{att['average_iteration_duration']:.0f} cycles per iteration"
+    )
+
+
 def main():
     a = parse_args()
     if a._inner:
@@ -179,10 +231,11 @@ def main():
         trace,
         "--",
         sys.executable,
-        os.path.abspath(__file__),
-        "--_inner",
     ]
-    cmd += [x for x in sys.argv[1:] if x != "--_inner"]
+    inner = [sys.executable, os.path.abspath(__file__), "--_inner"]
+    inner += [x for x in sys.argv[1:] if x not in ("--_inner", "--att")]
+    inner += ["--flydsl-root", os.path.abspath(a.flydsl_root)]  # the ATT run has its own cwd
+    cmd += inner[1:]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     for line in proc.stdout.splitlines():
         if "[FlyDSL]" in line:
@@ -224,6 +277,8 @@ def main():
         f"{float(window_s):g} s window "
         f"after {float(warmup_s):g} s warm-up -> {tflops:.1f} TFLOPS"
     )
+    if a.att:
+        run_att(inner, int(before_loop), float(warmup_s), float(window_s), mean_us)
     if a.result_json:
         import json
 

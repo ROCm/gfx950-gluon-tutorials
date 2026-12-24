@@ -179,9 +179,9 @@ the script.
 ## install_att_decoder.sh
 
 One-shot installer for the [`rocprof-trace-decoder`](https://github.com/ROCm/rocprof-trace-decoder)
-library that `rocprofv3 --att` (and therefore `run_att.py`, `run_perf_table.py
---rocprof`) needs at decode time. The decoder is not bundled with ROCm; it must
-be fetched separately from the public release page.
+library that `rocprofv3 --att` (and therefore `run_att.py`, `run_perf_table.py`,
+`collect_perf.py` and the attention timing scripts' `--att`) needs at decode time. The decoder
+is not bundled with ROCm; it must be fetched separately from the public release page.
 
 ### Prerequisites
 
@@ -292,11 +292,11 @@ The script prints a markdown table grouped by config, then one line per row with
 Config: base
 | Version              | TFLOPS | VGPRs | Spills | MFMA Eff. |
 |----------------------|--------|-------|--------|-----------|
-| v5_local_prefetch    |   1001 |   452 |      0 |    57.98% |
-| v6_loop_unroll       |   1022 |   444 |      0 |    59.50% |
+| v5_local_prefetch    |   1095 |   452 |      0 |    50.24% |
+| v6_loop_unroll       |    218 |   512 |    241 |     8.71% |
 ...
 Measured under:
-  v5_local_prefetch: 274.61 us/dispatch (0.25 s + 1 s), GPU 0000:xx:00.0 (cap 1400 W), 1400 W, 1702 MHz in the window
+  v5_local_prefetch: 250.97 us/dispatch (0.25 s + 1 s), GPU 0000:xx:00.0 (cap 1400 W), 1400 W, 2205 MHz in the window
 ```
 
 If a run fails (e.g. an assertion in the scheduler), the row shows `FAIL` for the affected columns.
@@ -427,6 +427,10 @@ python ../../../../scripts/run_att.py --att-output tmp \
 2. Locates the generated `ui_*` output directory
 3. Calls `process_json.py` to analyze the traces and print results
 
+Give it an empty `--att-output` directory: if earlier runs left `ui_*` directories there, it
+decodes the first one it finds (with a warning), which need not be this run's.
+`run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py --att` clear theirs first.
+
 ## process_json.py
 
 Analyzes ATT trace output (`code.json` and wave timing files) to compute loop timing breakdowns and MFMA efficiency. Called automatically by `run_att.py`.
@@ -450,10 +454,14 @@ The reported FA throughput metric, and the counterpart of `run_perf_table.py` on
 (q, k, v, o) sets, 0.25 s warm-up, 1 s window; [`docs/benchmarking.md`](../docs/benchmarking.md))
 at the FA shape, with the FA FLOP count. `--kernel-trace` adds a second run under
 `rocprofv3 --kernel-trace` and its mean kernel duration over the window, as a cross-check.
+`--att` adds an ATT run of the same command that traces the dispatch in the middle of the window
+(as `run_perf_table.py` does) and prints the in-loop MFMA efficiency **per SIMD** (the per-wave
+figure x 2: two waves share a SIMD), the fraction of the kernel spent in the loop, and the cycles
+per loop iteration: the attention README's efficiency columns.
 
 ```bash
 FA_MODULE=fmha_v4 python scripts/fa_kernel_time.py \
-  --batch 32 --seqlen 8192 --hq 8 --hk 8 --d 128
+  --batch 32 --seqlen 8192 --hq 8 --hk 8 --d 128 --att
 ```
 
 | Flag | Default | Description |
@@ -465,6 +473,7 @@ FA_MODULE=fmha_v4 python scripts/fa_kernel_time.py \
 | `--scale-on-q` | `1` | `0` applies `qk_scale` per element inside VEC1 instead of pre-scaling Q |
 | `--sets` | rule | override `bench.py`'s rotating-set count (for experiments) |
 | `--kernel-trace` | off | add a second run under the kernel trace and its mean over the window (no serialization) |
+| `--att` | off | add an ATT run on the dispatch in the middle of the window: in-loop MFMA efficiency per SIMD, loop fraction, cycles per iteration (needs the [ATT decoder](#install_att_decodersh)) |
 
 ## fly_kernel_time.py
 
@@ -475,7 +484,10 @@ measured 1236.9, 1242.8, 1165.9, 1167.7, 1159.3 and 1157.5 TFLOPS. Same warm-up 
 (0.25 s + 1 s), same rotating-set rule, no serialization; FlyDSL's launcher is not known to be
 capturable in a CUDA graph, so the dispatches are issued eagerly and the result is the mean
 `rocprofv3 --kernel-trace` duration of the dispatches inside the window. Checks the output
-against `scaled_dot_product_attention` before timing.
+against `scaled_dot_product_attention` before timing. `--att` adds the same ATT run as
+`fa_kernel_time.py --att`: the dispatch loop runs again under `rocprofv3 --att`, tracing the
+dispatch that falls in the middle of the window (from the mean kernel time just measured), and
+the same three figures are printed.
 
 ```bash
 FLYDSL_ROOT=/path/to/FlyDSL python scripts/fly_kernel_time.py \

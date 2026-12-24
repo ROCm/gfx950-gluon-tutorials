@@ -30,7 +30,10 @@ FA FLOP count (2 GEMMs of B*HQ*M*N*D). The timing is ``bench.py``'s (``scripts/g
 ``docs/benchmarking.md``): a CUDA graph of back-to-back dispatches over rotating (q, k, v, o,
 softmax statistics) sets is replayed for a 0.25 s warm-up and then a 1 s window, and the result is
 the mean time per dispatch from one event pair around the window. ``--kernel-trace`` adds a
-second run under ``rocprofv3 --kernel-trace`` (no serialization) as a cross-check.
+second run under ``rocprofv3 --kernel-trace`` (no serialization) as a cross-check. ``--att``
+adds an ATT run of the same command that traces the dispatch in the middle of the window and
+reports the in-loop MFMA efficiency per SIMD (two waves share a SIMD), the fraction of the kernel
+spent in the loop and the cycles per loop iteration (``docs/benchmarking.md`` §5.1).
 
 It used to average the last 100 of 1000 dispatches of a ``rocprofv3`` trace with
 ``AMD_SERIALIZE_KERNEL=3``, which puts an idle gap before every dispatch and so measures the
@@ -49,6 +52,7 @@ import os
 import sys
 
 KERNEL_NAME = "gluon_attn_fwd"
+WAVES_PER_SIMD = 2  # waves_per_eu=2: process_json.py measures one wave's MFMA-cycle fraction
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ATTENTION_DIR = os.path.join(REPO_ROOT, "kernels", "attention")
 
@@ -56,7 +60,7 @@ ATTENTION_DIR = os.path.join(REPO_ROOT, "kernels", "attention")
 # module imports torch/triton at import time, so this stays a light driver.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import graph_timer  # noqa: E402
-from run_perf_table import run_timing  # noqa: E402
+from run_perf_table import run_att_steady, run_timing  # noqa: E402
 
 
 def parse_args():
@@ -88,6 +92,12 @@ def parse_args():
         "which is replaced (default: kernels/attention)",
     )
     p.add_argument("--keep-trace", action="store_true")
+    p.add_argument(
+        "--att",
+        action="store_true",
+        help="an ATT run of the same command on the dispatch in the middle of the window: "
+        "in-loop MFMA efficiency, loop fraction, cycles per iteration (needs the ATT decoder)",
+    )
     return p.parse_args()
 
 
@@ -143,6 +153,26 @@ def main():
     print(f"  measured under: {cond}")
     if args.kernel_trace and args.keep_trace:
         print(f"  kernel trace kept in {trace_dir}")
+    if args.att:
+        att = run_att_steady(
+            ATTENTION_DIR,
+            KERNEL_NAME,
+            bench_args,
+            os.environ.copy(),
+            result,
+            "fa",
+            graph_timer.window_cli(args),
+            summary=True,
+        )
+        if att is None:
+            sys.exit(1)
+        per_wave = float(att["mfma efficiency"].rstrip("%"))
+        print(
+            f"  ATT, dispatch {att['dispatch']}: in-loop MFMA efficiency "
+            f"{per_wave * WAVES_PER_SIMD:.1f}% per SIMD (per wave {per_wave:.2f}% x "
+            f"{WAVES_PER_SIMD}), {att['loop_ratio']} of the kernel in the loop, "
+            f"{att['average_iteration_duration']:.0f} cycles per iteration"
+        )
 
 
 if __name__ == "__main__":
