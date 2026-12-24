@@ -88,24 +88,23 @@ gemm/
 
 ## 3. Performance Summary
 
-Measured on a single well-performing MI355X (gfx950), Triton built from the [`gfx950-tutorial-v3.0`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.0) tag, rocprof
-cold-rotating (1000 dispatches, last-100 average). The **4-wave** kernels run with Triton's MFMA
+Measured on one MI355X (gfx950) at its 1400 W power cap, Triton built from the [`gfx950-tutorial-v3.1`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.1) tag, with the tutorial's timing protocol
+([`docs/benchmarking.md`](../../docs/benchmarking.md): graph replay over rotating cold inputs, 0.25 s warm-up, 1 s window), median of three runs. The **4-wave** kernels run with Triton's MFMA
 scheduler + amdgcnas, with their MFMA accumulators pinned to AGPRs in the kernels (see [`intra_wave/README.md §2.1`](intra_wave/README.md#21-triton-build-the-mfma-scheduler-and-the-amdgcnas-plugin)); the
 **8-wave** kernels run `warp_pipeline_stage` with no AGPRs (no env vars — see [`inter_wave/README.md`](inter_wave/README.md)).
 
 ![GEMM peak throughput: 4-wave vs 8-wave, per precision](images/perf_summary.png)
 
-Bars are peak TFLOPS at each precision's headline shape (FP16/BF16 K=8192, BF8 K=16384, MXFP4 K=32768); the **red** label inside each bar is the per-SIMD loop MFMA efficiency. The 4-wave bars are `intra_wave` (a16w16 v9, a8w8, a4w4 v1); the 8-wave bars are `inter_wave` (a16w16, a8w8, a4w4 v2). The MXFP4 8-wave bar is **v2** (5200 TFLOPS / 98.9% MFMA), 1.7% ahead of v1 (5047 / 81.3%) at this shape — each bar is its route's best variant at that shape.
+Bars are peak TFLOPS at each precision's headline shape (FP16/BF16 K=8192, BF8 K=16384, MXFP4 K=32768); the **red** label inside each bar is the per-SIMD loop MFMA efficiency. The 4-wave bars are `intra_wave` (a16w16 v9, a8w8, a4w4 v1); the 8-wave bars are `inter_wave` (a16w16, a8w8, a4w4 v1). Each bar is its route's best variant at that shape: the MXFP4 8-wave bar is **v1** (5036 TFLOPS / 80.7% MFMA), 2.6% ahead of v2 (4906 / 98.1%) in the 1 s window, which issues its MFMAs more densely and so runs at a lower clock at the power cap (1376 MHz against 1704 MHz).
 
 > [!NOTE]
-> The **4-wave** bars are the `gfx950-tutorial-v3.0`-build numbers from
-> `scripts/run_perf_table.py --rocprof` (1000 dispatches, last-100 average). The **8-wave** bars
-> come from `scripts/collect_perf.py`, whose MFMA efficiency is the ATT per-SIMD loop-only figure
-> (2 waves/SIMD → per-wave fraction × 2).
-> Numbers vary run to run (GPU clock) and across MI350-class parts / ROCm / Triton versions. The
-> FP16 optimization journey's near-optimal headline (1600 TFLOPS on `gfx950-tutorial-v3.0`) is
-> documented in [`a16w16/`](intra_wave/a16w16/). Absolute TFLOPS differ by up to ~17% between MI355X
-> parts; see the v2.2 entry in [`CHANGELOG.md`](../../CHANGELOG.md).
+> The **4-wave** bars come from `scripts/run_perf_table.py`, the **8-wave** bars from
+> `scripts/collect_perf.py`. In both, the MFMA efficiency is the in-loop figure from an ATT trace
+> of the dispatch in the middle of the timed window, per SIMD (8-wave: 2 waves/SIMD → per-wave
+> fraction × 2).
+> Numbers vary across MI350-class parts, ROCm and Triton versions, and absolute TFLOPS differ
+> between MI355X parts. The FP16 optimization journey's headline (1515 TFLOPS) is documented in
+> [`a16w16/`](intra_wave/a16w16/).
 
 The 4-wave kernels use Triton's MFMA scheduler (in the pinned Triton; the kernels pass `schedule_hint="mfma-schedule"` themselves) and the [amdgcnas](../../plugins/amdgcnas/README.md) plugin — see [`intra_wave/README.md §2.1`](intra_wave/README.md#21-triton-build-the-mfma-scheduler-and-the-amdgcnas-plugin). The 8-wave kernels schedule themselves with `warp_pipeline_stage` (no plugins, no env vars).
 

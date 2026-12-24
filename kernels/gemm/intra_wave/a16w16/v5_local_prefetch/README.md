@@ -147,18 +147,18 @@ acc = gl.amd.cdna3.mfma(a, b, acc)
 
 | Version        | TFLOPS | VGPRs | MFMA Eff. |
 |----------------|--------|-------|-----------|
-| v4             |   1056 |   434 |    57.59% |
-| v5             |   1064 |   452 |    58.60% |
-| v5 + MFMA scheduler |   1209 |   512 |    80.36% |
+| v4             |   1087 |   434 |    49.05% |
+| v5             |   1095 |   452 |    50.24% |
+| v5 + MFMA scheduler |   1177 |   512 |    58.24% |
 
-On its own the 3-stage pipeline buys nothing in the baseline case (1056 → 1064 TFLOPS): the compiler does not interleave the extra stage's work with the MFMAs. Combined with the MFMA scheduler, throughput jumps to 1209 TFLOPS and MFMA efficiency from 58.6% to 80.4% — a **15% improvement** over the v5 baseline by interleaving MFMA with memory operations. Local prefetch and the scheduler are a unit: neither is worth much without the other.
+On its own the 3-stage pipeline buys nothing in the baseline case (1087 → 1095 TFLOPS): the compiler does not interleave the extra stage's work with the MFMAs. Combined with the MFMA scheduler, throughput rises to 1177 TFLOPS and MFMA efficiency from 50.2% to 58.2% — a **7% improvement** over the v5 baseline by interleaving MFMA with memory operations. Local prefetch and the scheduler are a unit: neither is worth much without the other.
 
 > [!NOTE]
 > **`v5 + MFMA scheduler` is the canonical v5.** All later versions (v6–v9) build on v5 with the MFMA scheduler enabled, and this README's performance tables list `v5 + MFMA scheduler` as the reference point. When later READMEs refer to "v5" without qualification, they mean this configuration — the MFMA scheduler is always assumed on from here forward. For the design rationale behind why a block-level programming model lets us build a scheduler this simple, see [`/docs/performance_philosophy.md`](../../../../../docs/performance_philosophy.md).
 
 Performance is collected using:
 ```bash
-python scripts/run_perf_table.py --kernel a16w16 --versions 4 5 --configs base llir --K 8192 --dtype fp16 --rocprof
+python scripts/run_perf_table.py --kernel a16w16 --versions 4 5 --configs base llir --K 8192 --dtype fp16
 ```
 This command can be run from anywhere in the repository. See [run_perf_table.py](../../../../../scripts/README.md#run_perf_tablepy) for more details.
 
@@ -223,7 +223,7 @@ python bench.py --K 8192 --dtype fp16 --version 5 --schedule-hint ""   # stock L
 Or when using `run_perf_table.py`, use the `llir` config:
 
 ```bash
-python scripts/run_perf_table.py --kernel a16w16 --versions 5 --configs llir --K 8192 --dtype fp16 --rocprof
+python scripts/run_perf_table.py --kernel a16w16 --versions 5 --configs llir --K 8192 --dtype fp16
 ```
 
 The implementation is at [`plugins/llir_scheduler/LlirSchedPlugin.cpp`](../../../../../plugins/llir_scheduler/LlirSchedPlugin.cpp).
@@ -242,7 +242,7 @@ This improvement directly reflects the throughput model of memory operations —
 
 ### 5.4. Bottleneck Analysis
 
-Even with the MFMA scheduler, MFMA efficiency is 80% — there is still room for improvement. Looking at the trace above, at the end of the iteration (marked by the **purple rectangle**), there are many VALU instructions issued back-to-back.
+Even with the MFMA scheduler, MFMA efficiency is 58% — there is still room for improvement. Looking at the trace above, at the end of the iteration (marked by the **purple rectangle**), there are many VALU instructions issued back-to-back.
 
 Examining the generated assembly in [`ir_dump_K4096_fp16_llirSched/v5_local_prefetch.s`](./ir_dump_K4096_fp16_llirSched/v5_local_prefetch.s) (lines 828–921), we see a block of copy instructions at the end of each iteration:
 

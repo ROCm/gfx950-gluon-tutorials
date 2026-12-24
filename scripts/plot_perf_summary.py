@@ -29,8 +29,9 @@ bar chart in kernels/gemm/README.md.
 
 Grouped bars of peak TFLOPS (4-wave vs 8-wave) at each precision's headline
 shape, with the per-SIMD loop MFMA efficiency printed in red inside each bar.
-The numbers mirror the README (MI355X, gfx950, Triton gfx950-tutorial-v3.0,
-rocprof cold-rotating); edit the `rows` table below when they change.
+The numbers mirror the README (MI355X, gfx950, Triton gfx950-tutorial-v3.1, the
+tutorial's timing protocol, median of three runs); edit the `rows` table below
+when they change.
 
     python scripts/plot_perf_summary.py
 """
@@ -49,12 +50,13 @@ CMFMA = "#D62728"  # MFMA-efficiency labels (red)
 
 # precision, K, 4-wave (TFLOPS, MFMA%), 8-wave (TFLOPS, MFMA%)
 # Each bar is that route's best variant at the shape: 4-wave MXFP4 = intra a4w4 v1,
-# 8-wave MXFP4 = inter a4w4 v2 (1.7% ahead of v1 at K=32768 on the v2.3 pin).
+# 8-wave MXFP4 = inter a4w4 v1 (2.6% ahead of v2 at K=32768: v2 issues MFMAs more densely
+# and runs at a lower clock at the power cap).
 rows = [
-    ("FP16", 8192, 1600, 98.40, 1501.7, 99.84),
-    ("BF16", 8192, 1682, 97.12, 1547.1, 99.84),
-    ("BF8", 16384, 3433, 99.72, 3122.7, 99.86),
-    ("MXFP4", 32768, 5810, 94.12, 5199.9, 98.90),
+    ("FP16", 8192, 1515, 95.21, 1452.1, 98.58),
+    ("BF16", 8192, 1583, 95.88, 1533.6, 97.72),
+    ("BF8", 16384, 3241, 95.27, 3111.3, 97.04),
+    ("MXFP4", 32768, 5596, 90.41, 5035.6, 80.66),
 ]
 
 

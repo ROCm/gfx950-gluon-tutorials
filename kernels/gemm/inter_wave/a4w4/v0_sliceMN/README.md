@@ -49,24 +49,27 @@ between MFMAs and inflates register pressure.
 
 ## 3. Performance
 
-A well-performing MI355X, gfx950, 4096×4096, MXFP4, Triton `gfx950-tutorial-v3.0`, rocprof cold-rotating
-(`--rotating-buffer-size 2048` for K ≥ 16384). This **8-wave, no-AGPR** kernel
+MI355X, gfx950, 4096×4096, MXFP4, Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back
+dispatches over rotating cold input sets (`randn` quantized to MXFP4), a 0.25 s warm-up then a 1 s
+window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), the median of three runs at
+the 1400 W power cap; per-SIMD loop MFMA efficiency from an ATT trace of the dispatch in the middle
+of the window. This **8-wave, no-AGPR** kernel
 (`scripts/collect_perf.py`) vs the 4-wave
 [`intra_wave/a4w4/v1`](../../../intra_wave/a4w4/v1_sliceMN/README.md) reference
-(`scripts/run_perf_table.py --configs llir+amdgcnas --rocprof`):
+(`scripts/run_perf_table.py --configs llir+amdgcnas`):
 
 | K | this kernel TFLOPS | this kernel MFMA eff | `intra_wave/a4w4 v1` TFLOPS | `intra_wave/a4w4 v1` MFMA eff |
 |---|---|---|---|---|
-| 8192  | 3584 | 65.9% | **4991** | **94.1%** |
-| 16384 | 4119 | 65.6% | **5511** | **93.4%** |
-| 32768 | 4368 | 67.1% | **5810** | **94.1%** |
+| 8192  | 3644 | 54.9% | **4797** | **89.4%** |
+| 16384 | 4112 | 54.9% | **5311** | **90.5%** |
+| 32768 | 4336 | 55.7% | **5596** | **90.4%** |
 
-The hot loop is spill-free but reaches only **~66% loop MFMA efficiency**, and this baseline
-**trails the tuned 4-wave `intra_wave/a4w4/v1`** (~94% MFMA) on TFLOPS at every K. Two reasons:
+The hot loop is spill-free but reaches only **~55% loop MFMA efficiency**, and this baseline
+**trails the tuned 4-wave `intra_wave/a4w4/v1`** (89–91% MFMA) on TFLOPS at every K (the 4-wave kernel is 29–32% faster). Two reasons:
 the B-scale byte-shuffle (11 `v_perm` + 16 `ds_read_u8`, §2) keeps the loop
 LDS/scale-throughput-bound rather than latency-bound — so the 8-wave's ping-pong latency-hiding
 has little to hide — and the halved 8-wave VGPR budget (256 per wave, against the 4-wave kernel's 512) is a real cost. Eliminating the
-B-scale `v_perm` in [`v1_combineBsc`](../v1_combineBsc/README.md) closes most of the gap; see the
+B-scale `v_perm` in [`v1_combineBsc`](../v1_combineBsc/README.md) closes about half of the gap; see the
 [family README Versions table](../README.md#1-versions) for the full v0 → v1 → v2 comparison.
 
 <p align="center">
@@ -82,6 +85,6 @@ far more than in the a16w16 / a8w8 8-wave kernels.
 # correctness + TFLOPS, docs/benchmarking.md protocol (from this v0_sliceMN dir)
 python ../bench.py --version 0 --K 8192
 
-# rocprof cold-rotating TFLOPS + MFMA eff + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a4w4 --version 0 --K 8192
 ```

@@ -1,11 +1,17 @@
 # Benchmarking the tutorial's kernels
 
-The GEMM and attention kernels of this tutorial are **power-bound** on MI355X: under sustained
-load the socket sits at its power limit and the power-management firmware sets the GFX clock.
+Under sustained load the GEMM and attention kernels of this tutorial run at one of the board's
+limits, and the power-management firmware lowers the GFX clock to stay within it. Which limit
+that is depends on the kernel. On MI355X:
+
+* The scheduled GEMMs are **power-bound**: the socket sits at its 1400 W power cap.
+* The attention kernels are **current-bound**: the socket stays below the cap, at 1300-1340 W, and what
+  holds the clock is the sustained-current limit of the supply rails that feed the XCDs.
+
 How fast a kernel runs therefore depends on how it is measured: the gaps between dispatches, the
 cache state, the time since the load started, the input data and anything else running alongside
-change the power state, and with it the kernel's speed. The same GEMM read anywhere from about
-1,340 to 1,540 TFLOPS on one MI355X depending only on how it was launched.
+change the power state, and with it the kernel's speed. On one MI355X the same GEMM (a16w16 v9) reads
+1,399 TFLOPS timed call by call, 1,482 with serialized dispatches and 1,516 back to back (§5).
 
 Every `bench.py` measures time the same way, with
 [`scripts/graph_timer.py`](../scripts/graph_timer.py). This page lists the rules it follows, what
@@ -20,9 +26,9 @@ TRITON_AMDGCNAS_PLUGIN=1 python bench.py --version 9 --K 8192 --dtype fp16   # 0
 ```
 
 ```
-[v9_beyond_hotloop 4096x4096x8192 fp16] 185.43 us/dispatch, 1482.4 TFLOPS (84.5% of peak at the measured clock)
-    clock 1674 MHz (XCDs 1606-1709), 1400 W, busy 100%, power-limited 100% of the window
-    segments 184.84-185.72 us, drift -0.14%; 248 replays x 88 dispatches in 4.05 s after 1 s warm-up (quick)
+[v9_beyond_hotloop 4096x4096x8192 fp16] 181.44 us/dispatch, 1515.0 TFLOPS (87.5% of peak at the measured clock)
+    clock 1651 MHz (XCDs 1626-1677), 1400 W, busy 100%, power-limited 100% of the window
+    segments 180.80-182.11 us, drift +0.12%; 60 replays x 96 dispatches in 1.05 s after 0.25 s warm-up
     8 sets x 160 MiB (randn); GPU 0000:xx:00.0 s/n ...
     checks: all 10 passed
 RESULT {...}
@@ -42,11 +48,11 @@ mode, §2 rule 6) and `--timeline` (timeline mode, §4).
 | 1 | Cold data, without a flush kernel | Rotating sets: dispatch `i` uses set `i % n`. A set is every tensor the kernel touches, outputs and scales included. `n = max(8, ceil(256 MiB / set) + 2)`; the count is cut toward the cold minimum if the sets would take more than half of the free memory | A warm cache flatters the kernel. A cache-clearing kernel between dispatches is an extra dispatch and an idle gap that change the power state | `cold sets`, `at least 8 sets`, `outputs in the sets` |
 | 2 | Back to back, by graph replay | Dispatches are captured in one CUDA graph of about 20 ms (at least 4 ms) and replayed with two replays queued | Host launch cost and idle gaps between dispatches, which change the power state (and with it the kernel's speed, in either direction) | `graph of at least 4 ms`, `GPU busy through the window` |
 | 3 | No dirty lines left from setup | One 256 MiB read just before timing | The write-back of what initializing the buffers left in the cache, charged to the first timed dispatches | (always done) |
-| 4 | Past the start-up transient | Replays run for a 0.25 s warm-up, then for a 1 s measurement window | The start-up dip and the slower steps some kernels take in their first 0.25 s (§4). A kernel seldom runs back to back for more than a second in a real workload, so the board's slow warming over minutes is not part of the number | `warm-up before the window`; `drift_pct` |
+| 4 | Past the start-up transient | Replays run for a 0.25 s warm-up, then for a 1 s measurement window | The start-up dip and what follows it in the first 0.25 s (§4). A kernel seldom runs back to back for more than a second in a real workload, so the board's slow warming over minutes is not part of the number | `warm-up before the window`; `drift_pct` |
 | 5 | One event pair around the measured region | Time per dispatch = window time / dispatches in the window (a mean). A few more events split the window into ~0.1 s segments, only to report spread and drift | Events around every dispatch, each a command the GPU executes, that add GPU time and gaps | `segment_us` |
-| 6 | Nothing else in the timed run | No profiler, no `AMD_SERIALIZE_KERNEL`, no locked clock or lowered power cap. Profilers run separately (`--rocprof`), on dispatches past a warm-up | A profiler or serialization changes the gaps; a locked clock measures cycles, not the time at the power limit | `no profiler attached`, `no serialization`, `clock and power not locked` |
-| 7 | The clock it ran at | Per-XCD effective GFX clock, power, busy and power-limiter time over the window, from the firmware metrics table (§3). TFLOPS is also given as a percentage of the peak **at that clock** (formula below the table) | A roofline at the boost clock: these kernels run 25-36% below it | `clock measured` |
-| 8 | The conditions | Every result records the input fill, the set count and size, the GPU (PCI address, serial number), its power cap and clock settings, the warm-up and window, and the software versions | Numbers that cannot be compared, e.g. across GPUs of the same model, which differ by several percent | (recorded) |
+| 6 | Nothing else in the timed run | No profiler, no `AMD_SERIALIZE_KERNEL`, no locked clock or lowered power cap. Profilers run separately (`--rocprof`), on dispatches past a warm-up | A profiler or serialization changes the gaps; a locked clock measures cycles, not the time at the board's limit | `no profiler attached`, `no serialization`, `clock and power not locked` |
+| 7 | The clock it ran at | Per-XCD effective GFX clock, power, busy and power-limiter time over the window, from the firmware metrics table (§3). TFLOPS is also given as a percentage of the peak **at that clock** (formula below the table) | A roofline at the boost clock: these kernels run 26-43% below it | `clock measured` |
+| 8 | The conditions | Every result records the input fill, the set count and size, the GPU (PCI address, serial number), its power cap and clock settings, the warm-up and window, and the software versions | Numbers that cannot be compared, e.g. across GPUs of the same model, which can differ by 10% or more | (recorded) |
 
 Rule 7's percentage is the measured TFLOPS over the dense MFMA peak at the measured clock:
 
@@ -60,7 +66,7 @@ Rule 7's percentage is the measured TFLOPS over the dense MFMA peak at the measu
   fp8 and 16,384 for MXFP4 (256 CUs at 2.4 GHz give the MI355X's 2.5, 5.0 and 10.1 PFLOPS); on
   gfx942 it is 2,048 and 4,096.
 
-For the result in §1: 1482.4 / (256 x 1674 MHz x 4096) = 1482.4 / 1755.3 TFLOPS = 84.5%.
+For the result in §1: 1515.0 / (256 x 1651 MHz x 4096) = 1515.0 / 1731.2 TFLOPS = 87.5%.
 
 Two more choices follow the same reasoning:
 
@@ -131,11 +137,17 @@ int main(void) {
 matched each XCD's `GRBM_COUNT` counter rate (read with rocprofiler-sdk device counting) to
 0.1 MHz, under load and at idle. On MI300X it matched the rate of the GFX clock against the
 100 MHz realtime clock that an ATT trace records (`realtime.json`) to 0.2% under load. It is not the power limiter's target
-(`GfxclkFrequencyLimit`): under load the effective clock sat 8-24% below it. The "current" fields of the same
+(`GfxclkFrequencyLimit`): under load the effective clock sat 3-24% below it. The "current" fields of the same
 table (`SocketPower`, `GfxclkFrequency`), which `amd-smi` reports, are filtered with a ~100 ms
 time constant and read at one instant; the accumulators need no filtering.
 
-## 4. The states a power-bound kernel goes through
+`PptResidencyAcc` counts the ticks in which the power limiter was active, which is not the same as
+the ticks in which it set the clock: several limiters run at once, and the lowest one wins. Read it
+together with the power. A power-bound kernel shows 100% at the cap (a16w16 v9: 1400 W). The
+attention kernels show 30-70% at 1300-1340 W, because a current limit holds their clock and the
+power limiter only trims now and then. The table has no residency field for the current limits.
+
+## 4. The states a kernel goes through under load
 
 **Timeline mode** shows them. A result (§1) is one mean over a window that starts after the
 warm-up; `--timeline` shows the whole run instead. It replays the same graph over the same sets
@@ -154,27 +166,28 @@ The figure is one such run on MI355X (1400 W power cap), with the states of the 
 marked. Its time axis is logarithmic, so that the first milliseconds show; `run_timeline.py` draws
 the same data on a linear and a logarithmic axis, and adds the cycles per dispatch. There is one
 dot per dispatch, and dispatches come at a steady ~5 per ms, so on the logarithmic axis the later
-states hold far more dots: 5 in state 1, ~200 in state 3, ~5,400 in the window.
+states hold far more dots: 5 in state 1, ~200 in state 3, ~5,500 in the window.
 
 ![Dispatch time, GFX clock and socket power of a16w16 v9 over the first 2 s from an idle GPU, with six states marked](images/timeline_a16w16_v9.png)
 
-| # | After the first dispatch | What happens (a16w16 v9, 4096x4096x8192 fp16) | Kernel time (settled level: 184.4 us) |
+| # | After the first dispatch | What happens (a16w16 v9, 4096x4096x8192 fp16) | Kernel time (settled level: 180.6 us) |
 |---|---|---|---|
-| 1 | 0 to ~1 ms | idle point: the power controller's clock limit is still the idle 2.4 GHz | 191-196 us, ~4% above the settled level |
-| 2 | ~1 to ~10 ms | the dip: the controller cuts the clock limit to ~1.35 GHz, the clock falls to ~1.1 GHz and the power to ~850 W, well below the cap | up to 48% slower (273 us at ~3 ms; 42-48% in three runs) |
-| 3 | 10 to 50 ms | recovery: the controller raises the limit again, and the clock rises to ~1.6 GHz and the power to the cap | from 7-10% slower at 10-20 ms to 1-2% at 30-50 ms |
-| 4 | 50 to 250 ms | settled for v9. A few kernels still run fast and then step to their settled level: the tuned attention kernels by 6-8% until ~0.2 s, the inter-wave a4w4 v2 GEMM by 3-5% until ~0.25 s (cause not known) | v9 within 0.4%; **not measured: the warm-up** |
-| 5 | 0.25 to 1.25 s | settled: power at the cap | **the measurement window**: within 0.6% of the level at 1.5-2 s for every published kernel (v9: within 0.4% in three runs) |
+| 1 | 0 to ~1 ms | idle point: the power controller's clock limit is still the idle 2.4 GHz | 186-190 us, ~4% above the settled level |
+| 2 | ~1 to ~10 ms | the dip: the controller cuts the clock limit to ~1.45 GHz, the clock falls to ~1.2 GHz and the power to ~900 W, well below the cap | up to 37% slower (248 us at ~4 ms; 37-47% in three runs) |
+| 3 | 10 to 50 ms | recovery: the controller raises the limit again, and the clock rises to ~1.6 GHz and the power to the cap | from ~9% slower at 10-20 ms to 1-2% at 30-50 ms |
+| 4 | 50 to 250 ms | nearly settled: from 0.1 s on, every headline kernel is within ~1% of its level in the window, except the inter-wave a4w4 v2 GEMM (1-2% slower) | v9 0.5-1.4% slower at 50-100 ms, then within 1%; **not measured: the warm-up** |
+| 5 | 0.25 to 1.25 s | settled: power at the cap | **the measurement window**: within 0.6% of the level at 1.5-2 s for the published headline kernels, except the inter-wave a4w4 v2 GEMM (1.1%) |
 | 6 | 1.25 to 2 s | the rest of the timeline run | the settled level (dashed line): the median of the run's last 0.5 s |
 
 The times come from the kernel trace, with a profiler attached, so the number to report is still
 the timed run's.
 
-The window starts at 0.25 s because that is where the last of these steps ends: a window from
-50 ms would have read the tuned attention kernels 6% fast. It lasts 1 s because a kernel seldom
+The window starts at 0.25 s to leave the start-up behind with a margin. With an earlier firmware
+version the margin was needed: a few kernels ran fast at first and then stepped to their settled
+level (the tuned attention kernels by 6-8% until ~0.2 s, the inter-wave a4w4 v2 GEMM by 3-5% until
+~0.25 s), so a window from 50 ms would have read them up to 6% fast. It lasts 1 s because a kernel seldom
 runs back to back for longer than that in a real workload. Past the figure, over 1 to 60 s, the
-board warms and the clock gives up ~1% (v9 1.2-1.4% slower at this shape, none at K=4096); the
-window leaves that out.
+board warms and v9 slows by ~0.6% at this shape (0.2% at K=4096); the window leaves that out.
 
 Idle time also matters: gaps of a few milliseconds between dispatches return the GPU to its idle
 point, and every burst then goes through states 1 to 3 again.
@@ -212,7 +225,7 @@ window (`graph_timer.att_dispatch`). Dispatch 15 ran at 1.1-1.3 GHz, because the
 draws in its first 2 ms makes the firmware cut the clock limit to ~1.4 GHz. In the window it runs
 at ~1.65 GHz, and that matters for the cycle counts: memory latency is fixed in nanoseconds (the
 memory and fabric clocks have one level each), so at the higher clock more of it shows up as
-stall cycles. For a16w16 v9 the in-loop MFMA efficiency is ~98% at dispatch 15 and 93.5-95% in the
+stall cycles. For a16w16 v9 the in-loop MFMA efficiency is ~98% at dispatch 15 and ~95% in the
 window, with inputs read from memory; with inputs that stay in the 256 MiB cache it stays ~98% at
 any clock.
 
@@ -239,7 +252,9 @@ can give a slightly different efficiency.
 * [`scripts/fa_kernel_time.py`](../scripts/fa_kernel_time.py): the attention `bench.py` timing at
   the FA shape. [`scripts/fly_kernel_time.py`](../scripts/fly_kernel_time.py) times FlyDSL's
   kernel with the same sets, warm-up and window, eagerly and from the kernel trace, because its
-  launcher is not known to be graph-capturable.
+  launcher is not known to be graph-capturable. With `--att`, either script also traces the
+  dispatch in the middle of the window, for the in-loop MFMA efficiency, loop fraction and cycles
+  per iteration of the attention README's results table.
 
 ## 7. ATT on drivers older than KFD ABI 1.20
 

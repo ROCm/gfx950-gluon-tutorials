@@ -39,7 +39,7 @@ This runs correctness checks against `torch.matmul` and reports TFLOPS measured 
 
 ## 3. The Optimization Journey
 
-This section tells the story of how we transformed a 542 TFLOPS naive kernel into a 1600 TFLOPS near-optimal implementation—a **~3.0× improvement** through systematic optimization.
+This section tells the story of how we transformed a 542 TFLOPS naive kernel into a 1515 TFLOPS near-optimal implementation—a **~2.8× improvement** through systematic optimization.
 
 | Version | Name | Focus | Key Concept |
 |---------|------|-------|-------------|
@@ -56,7 +56,7 @@ This section tells the story of how we transformed a 542 TFLOPS naive kernel int
 
 ### Act I: Getting the Basics Right (v0–v3)
 
-**v0 — The Starting Point.** We begin with a kernel that does exactly one thing well: produce correct results. Every layout is explicit, every data movement visible, nothing hidden. Performance? A modest 542 TFLOPS at 26.1% MFMA efficiency. But correctness comes first—this is our foundation.
+**v0 — The Starting Point.** We begin with a kernel that does exactly one thing well: produce correct results. Every layout is explicit, every data movement visible, nothing hidden. Performance? A modest 542 TFLOPS at 22.4% MFMA efficiency. But correctness comes first—this is our foundation.
 
 **v1 — The Branch Problem.** Examining the generated assembly, we find 140 branch instructions. Why? Masked loads generate branches for out-of-bounds checking. The fix is elegant: `buffer_load` handles OOB in hardware. Branches drop from 140 to 4. The lesson: *sometimes the best optimization is choosing the right instruction.*
 
@@ -66,36 +66,36 @@ This section tells the story of how we transformed a 542 TFLOPS naive kernel int
 
 ### Act II: Hiding Latency (v4–v5)
 
-**v4 — The Pipeline Revolution.** So far, our loop is embarrassingly sequential: load, wait, compute, repeat. Global memory latency (~400 cycles) stalls everything. The solution: *prefetch the next iteration's data while computing on the current iteration's data.* With double buffering and a 2-stage pipeline, we overlap memory latency with compute. Performance leaps to 1056 TFLOPS—a **37% jump** from the previous version.
+**v4 — The Pipeline Revolution.** So far, our loop is embarrassingly sequential: load, wait, compute, repeat. Global memory latency (~400 cycles) stalls everything. The solution: *prefetch the next iteration's data while computing on the current iteration's data.* With double buffering and a 2-stage pipeline, we overlap memory latency with compute. Performance leaps to 1087 TFLOPS—a **40% jump** from the previous version.
 
 **v5 — One More Stage.** MFMA still waits for `ds_read`. We add a third pipeline stage: while MFMA computes iteration k, `ds_read` loads iteration k+1, and `buffer_load` prefetches iteration k+2. Now MFMA, `ds_read`, and `buffer_load` can all run concurrently—if only the compiler would schedule them that way.
 
-Enter the **MFMA Scheduler**. The backend wasn't interleaving instructions as we hoped, so we built a custom scheduler operating at LLVM IR level. It interleaves MFMA with memory operations based on hardware throughput models. With MFMA scheduling, MFMA efficiency jumps from 58.6% to 80.4%. The price is register pressure: the register file fills up (256 VGPRs + 256 AGPRs) and the loop picks up 105 `v_accvgpr_*` copies.
+Enter the **MFMA Scheduler**. The backend wasn't interleaving instructions as we hoped, so we built a custom scheduler operating at LLVM IR level. It interleaves MFMA with memory operations based on hardware throughput models. With MFMA scheduling, MFMA efficiency rises from 50.2% to 58.2% (1095 → 1177 TFLOPS). The price is register pressure: the register file fills up (256 VGPRs + 256 AGPRs) and the loop picks up 105 `v_accvgpr_*` copies.
 
 ### Act III: Taming the Hardware (v6–v8)
 
-**v6 — Loop Unrolling.** The v5 trace reveals copy instructions at iteration boundaries—data moved between register sets for the prefetch. The fix: unroll by 2, alternating register sets naturally. Under the MFMA scheduler the operand copies mostly disappear and MFMA efficiency rises to 89.9% (1158 TFLOPS), but the kernel now presses against the 512-register ceiling: the two register sets are live at once, leaving no headroom, and the allocator still moves 50 values per loop between the register files and spills 8 registers. The stock build is worse off: on `gfx950-tutorial-v3.0` it spills 241 registers and collapses to **219 TFLOPS** (upstream Triton no longer turns on LLVM's AMDGPU register-pressure trackers for gfx950; with them forced on, the same build runs at 1043 with no spills). v6 has no margin at all—whether it spills is decided by allocator policy, not by the kernel.
+**v6 — Loop Unrolling.** The v5 trace reveals copy instructions at iteration boundaries—data moved between register sets for the prefetch. The fix: unroll by 2, alternating register sets naturally. Under the MFMA scheduler the operand copies mostly disappear, but the kernel is no faster (1154 TFLOPS at 53.5% MFMA efficiency, against v5's 1177 at 58.2%) and now presses against the 512-register ceiling: the two register sets are live at once, leaving no headroom, and the allocator still moves 50 values per loop between the register files and spills 8 registers. The stock build is worse off: it spills 241 registers and collapses to **218 TFLOPS** (upstream Triton no longer turns on LLVM's AMDGPU register-pressure trackers for gfx950; with them forced on, the same build runs at 1080). v6 has no margin at all—whether it spills is decided by allocator policy, not by the kernel.
 
-**v7 — Fixing the Register Budget by Design.** With 256×256 tiles and prefetching, we need ~512 registers—exactly what gfx950 provides. No headroom. v7 slices along N: instead of loading a full 256-wide B tile, we load two 128-wide halves in sequence. Register pressure drops to 448 by construction. That headroom is the enabler for the real fix. Left to itself the allocator still shuffles accumulators between AGPRs and VGPRs—116 `v_accvgpr_*` copies per loop body under `llir`. So v7 also **pins every MFMA accumulator to an AGPR**, passing Gluon's `cd_regclass="a"` to each MFMA: the in-loop copies vanish and MFMA efficiency reaches **97.2%** at 1549 TFLOPS (the build spills 8 registers, all outside the loop). Pinning is part of the kernel from v7 on.
+**v7 — Fixing the Register Budget by Design.** With 256×256 tiles and prefetching, we need ~512 registers—exactly what gfx950 provides. No headroom. v7 slices along N: instead of loading a full 256-wide B tile, we load two 128-wide halves in sequence. Register pressure drops to 448 by construction. That headroom is the enabler for the real fix. Left to itself the allocator still shuffles accumulators between AGPRs and VGPRs—116 `v_accvgpr_*` copies per loop body under `llir`. So v7 also **pins every MFMA accumulator to an AGPR**, passing Gluon's `cd_regclass="a"` to each MFMA: the in-loop copies vanish and MFMA efficiency reaches **91.6%** at 1475 TFLOPS (the build spills 8 registers, all outside the loop). Pinning is part of the kernel from v7 on.
 
-The last gap is scattered SALU instructions at iteration boundaries. **amdgcnas**—an out-of-tree assembly post-processor—packs them with peephole optimizations. The result: **97.9% MFMA efficiency** (1574 TFLOPS). The hot loop is essentially perfect.
+The last gap is scattered SALU instructions at iteration boundaries. **amdgcnas**—an out-of-tree assembly post-processor—packs them with peephole optimizations. The result: **93.3% MFMA efficiency** (1476 TFLOPS). Little is left to gain inside the hot loop.
 
-**v8 — Slicing Both Dimensions.** v7 sliced only N. v8 also slices M, splitting A into two 128-row halves. Register pressure drops further to 384, and each K-step now has four regions instead of two. This restructuring has two benefits: the **copy problem from v5 disappears** naturally (the four-region load order eliminates overlapping live ranges without unrolling), and a **buffer load stall at large K is resolved** (v7 clustered 16 buffer loads in ~1000 cycles; v8 distributes them across ~1500 cycles of MFMA, giving HBM enough time to respond even under high contention).
+**v8 — Slicing Both Dimensions.** v7 sliced only N. v8 also slices M, splitting A into two 128-row halves. Register pressure drops further to 384, and each K-step now has four regions instead of two. This restructuring has two benefits: the **copy problem from v5 disappears** naturally (the four-region load order eliminates overlapping live ranges without unrolling), and the **buffer loads are spread out** (v7 clusters 16 buffer loads in ~1000 cycles; v8 distributes them across ~1500 cycles of MFMA, giving HBM more time to respond).
 
 ### Act IV: Beyond the Loop (v9)
 
-**v9 — One Problem Outside the Loop.** With ~98% MFMA efficiency, where does the remaining performance come from? The answer lies outside the hot loop, in **L2 cache locality**.
+**v9 — One Problem Outside the Loop.** With ~95% MFMA efficiency, where does the remaining performance come from? The answer lies outside the hot loop, in **L2 cache locality**.
 
-**The L2 locality puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from ~5M to ~4M. Lower cache traffic means lower power, higher sustained frequency, and the last few percent of TFLOPS uplift on top of v8.
+**The L2 locality puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from ~5M to ~4M. Lower cache traffic means the loop waits less for its loads: v9 adds 1.5 points of MFMA efficiency and 2.0% of throughput on top of v8 at K=8192 (1485 → 1515 TFLOPS), and 11% at K=16384.
 
 ### The Results
 
-Measured on a well-performing MI355X, Triton `gfx950-tutorial-v3.0`, shape 4096×4096×8192, FP16.
+Measured on one MI355X at its 1400 W power cap, Triton `gfx950-tutorial-v3.1`, shape 4096×4096×8192, FP16: graph replay of back-to-back dispatches over rotating cold input sets, a 0.25 s warm-up and then a 1 s window ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)), median of three runs. MFMA efficiency is from an ATT trace of the dispatch in the middle of the window.
 
 ![Performance Chart](images/performance_chart.png)
 
 > [!IMPORTANT]
-> **The Moral:** Each optimization seemed small in isolation: choose the right instruction, add a pipeline stage, unroll a loop. But together, they compound into a ~3.0× speedup. More importantly, each step taught us something about the hardware—and that knowledge transfers to future kernels.
+> **The Moral:** Each optimization seemed small in isolation: choose the right instruction, add a pipeline stage, unroll a loop. But together, they compound into a ~2.8× speedup. More importantly, each step taught us something about the hardware—and that knowledge transfers to future kernels.
 
 ## 4. Beyond FP16
 

@@ -19,13 +19,13 @@ v9_beyond_hotloop/
 
 ## 2. Motivation
 
-Previous versions focused on improving MFMA efficiency inside the loop—maximizing compute utilization on each CU through pipelining, prefetching, and register pressure management. v8's epilogue (quadrant-level stores with single-MFMA spacing) already handles store-burst contention well across K, so this version focuses on a different lever entirely: **frequency**.
+Previous versions focused on improving MFMA efficiency inside the loop—maximizing compute utilization on each CU through pipelining, prefetching, and register pressure management. v8's epilogue (quadrant-level stores with single-MFMA spacing) already handles store-burst contention well across K, so this version looks outside the loop entirely: at **where each workgroup's data comes from**.
 
-Higher power consumption leads to lower sustained clock frequency. As discussed in v7 regarding DIDT protection, reducing power consumption is essential for achieving peak TFLOPS. One way to lower power is to reduce off-chip and inter-XCD memory traffic, which is governed by L2 cache reuse across workgroups.
+Every L2 miss goes out to the MALL or HBM, often across XCDs. The loop then waits longer for its loads, and the traffic costs power, which under the power cap costs clock (as discussed in v7 regarding DIDT protection). Both are governed by L2 cache reuse across workgroups.
 
 This version addresses that with one optimization:
 
-- **L2 cache locality** (Section 3): XCD-aware PID remapping and workgroup swizzling reduce L2 misses, lowering power consumption and sustaining higher frequency.
+- **L2 cache locality** (Section 3): XCD-aware PID remapping and workgroup swizzling reduce L2 misses, so the loop waits less for its loads and the memory traffic draws less power.
 
 ## 3. L2 Cache Locality
 
@@ -151,7 +151,7 @@ The math model predicts that GM = 4, 6, or 8 should achieve better L2 locality t
 **Observations**:
 - v8 (no XCD remapping) and v9 GM=1 (XCD remapping with the suboptimal grouping) sit at the high end of L2 misses — ~5.3M and ~6.1M respectively. v9 GM=1 is *worse* than v8 because XCD remapping with GM=1 forces a column-heavy access pattern across each XCD's 32 workgroups, which is the f(GM) = 18 case in §3.4.
 - GM = 4, 6, and 8 all land at ~4.1–4.4M, matching the math model's prediction that any of those three minimizes f(GM) = 12. GM=4 is slightly best at this shape, but the spread between GM=4/6/8 is small.
-- Reduced L2 traffic translates to higher sustained TFLOPS in steady-state operation: lower L2 miss volume reduces HBM and inter-XCD traffic, lowering power consumption, which lets the GPU sustain a higher boost clock.
+- Reduced L2 traffic translates to higher sustained TFLOPS: lower L2 miss volume reduces the HBM and inter-XCD traffic the loop waits on (§4).
 
 Counters are collected using:
 ```bash
@@ -166,25 +166,27 @@ For an explanation of MFMA efficiency and how to measure it, see [MFMA Efficienc
 
 ## 4. Performance
 
-Measured on a well-performing MI355X, Triton `gfx950-tutorial-v3.0`, plain rocprofv3 with
-rotating tensors (1000 dispatches, last-100 average), 4096x4096x8192 fp16. `llir+amdgcnas` is
-the shipping stack.
+Measured on one MI355X at its 1400 W power cap, Triton `gfx950-tutorial-v3.1`, 4096x4096x8192
+fp16: graph replay of back-to-back dispatches over rotating cold input sets, a 0.25 s warm-up and
+then a 1 s window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), median of three
+runs. MFMA efficiency is from an ATT trace of the dispatch in the middle of the window.
+`llir+amdgcnas` is the shipping stack.
 
 | Version              | Config          | TFLOPS | VGPRs | Spills | MFMA Eff. |
 |----------------------|-----------------|--------|-------|--------|-----------|
-| v8_sliceMN           | `base`          |   1310 |   456 |      0 |    71.51% |
-| v9_beyond_hotloop    | `base`          |   1354 |   456 |      0 |    71.77% |
-| v8_sliceMN           | `llir`          |   1555 |   456 |      0 |    95.78% |
-| v9_beyond_hotloop    | `llir`          |   1594 |   456 |      0 |    95.49% |
-| v8_sliceMN           | `llir+amdgcnas` |   1583 |   456 |      0 |    98.58% |
-| v9_beyond_hotloop    | `llir+amdgcnas` |   1600 |   456 |      0 |    98.32% |
+| v8_sliceMN           | `base`          |   1241 |   456 |      0 |    69.87% |
+| v9_beyond_hotloop    | `base`          |   1276 |   456 |      0 |    71.00% |
+| v8_sliceMN           | `llir`          |   1476 |   456 |      0 |    91.27% |
+| v9_beyond_hotloop    | `llir`          |   1500 |   456 |      0 |    92.75% |
+| v8_sliceMN           | `llir+amdgcnas` |   1485 |   456 |      0 |    93.75% |
+| v9_beyond_hotloop    | `llir+amdgcnas` |   1515 |   456 |      0 |    95.21% |
 
-v9 adds no instructions to the hot loop — the gain is entirely outside it, from the L2
-locality the XCD-aware PID remapping buys. MFMA efficiency is essentially unchanged (the loop
-is the same loop); throughput rises because lower L2 and inter-XCD traffic means lower power,
-and lower power means a higher sustained clock. This is the one version in the series whose
-benefit does **not** show up in the cycle-based metric, which is exactly why both numbers are
-quoted here.
+v9 adds no instructions to the hot loop — the gain comes from outside it, from the L2 locality
+the XCD-aware PID remapping buys. The same loop spends fewer cycles waiting for its loads: under
+the MFMA scheduler MFMA efficiency rises by 1.5 points in both configs, and
+throughput by 1.6% (`llir`) and 2.0% (`llir+amdgcnas`), while the clock in the window moves by under
+1% (1654 → 1664 MHz and 1635 → 1650 MHz). The gain grows with K: at K=16384 v9 runs at 1522
+TFLOPS and 95.3% against v8's 1369 and 85.1% ([v8 §5](../v8_sliceMN/README.md#5-performance-analysis)).
 
 ## 5. Summary
 
@@ -194,4 +196,4 @@ This version demonstrates one optimization beyond the hot loop:
 
 The hot loop and epilogue are unchanged from v8 — v8 already covers M+N slicing, async-copy pipelining, and quadrant-level store interleaving. v9's contribution sits entirely outside the loop, in workgroup placement.
 
-Combined with optimizations from previous versions (pipelining, local prefetch, loop unrolling, M+N slicing), this kernel achieves measurable additional throughput over v8 in healthy GPU power state. Most of the absolute uplift in the a16w16 series lands in v7–v8; v9 contributes the last few percent through L2 locality.
+Combined with optimizations from previous versions (pipelining, local prefetch, loop unrolling, M+N slicing), this kernel achieves measurable additional throughput over v8. Most of the absolute uplift in the a16w16 series lands in v7–v8; v9 contributes the last 2% at K=8192, and 11% at K=16384, through L2 locality.

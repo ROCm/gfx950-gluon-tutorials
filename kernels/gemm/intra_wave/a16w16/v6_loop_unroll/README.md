@@ -108,14 +108,14 @@ If `iterMax` is odd, only one iteration remains in the epilogue, containing just
 
 | Version             | TFLOPS | VGPRs | Spills | MFMA Eff. |
 |---------------------|--------|-------|--------|-----------|
-| v5 + MFMA scheduler |   1209 |   512 |      0 |    80.36% |
-| v6 (`base`)         |    219 |   512 |    241 |     8.63% |
-| v6 + MFMA scheduler |   1158 |   511 |      8 |    89.90% |
+| v5 + MFMA scheduler |   1177 |   512 |      0 |    58.24% |
+| v6 (`base`)         |    218 |   512 |    241 |     8.71% |
+| v6 + MFMA scheduler |   1154 |   511 |      8 |    53.53% |
 
 The unroll-by-2 removes the per-iteration operand copy as designed: under `llir` the loop body's
-`v_accvgpr_mov` copies drop from v5's 88 to 12, and MFMA efficiency rises from v5's 80.4% to
-**89.9%**. The scheduler no longer has to place a copy block between the MFMA streams, so more of
-each iteration is MFMA.
+`v_accvgpr_mov` copies drop from v5's 88 to 12, so the scheduler no longer has to place a copy
+block between the MFMA streams. In the measurement window that does not turn into throughput: v6
+runs at 1154 TFLOPS and 53.5% MFMA efficiency, against v5's 1177 and 58.2%.
 
 The cost lands in register pressure. v6 alternates buffer roles instead of copying — the two
 operand sets are live concurrently by construction and cannot share registers. The footprint
@@ -124,15 +124,13 @@ the two register files: 50 `v_accvgpr_*` copies per loop body remain under `llir
 spill.
 
 > [!WARNING]
-> **v6 has no register headroom, so allocator policy decides whether it spills.** On the
-> `gfx950-tutorial-v3.0` pin the stock (`base`) build spills 241 registers, puts 76 scratch
-> accesses and 340 `v_accvgpr_*` copies into the loop, and collapses to **219 TFLOPS / 8.6%**.
+> **v6 has no register headroom, so allocator policy decides whether it spills.** The stock
+> (`base`) build spills 241 registers, puts 76 scratch accesses and 340 `v_accvgpr_*` copies into
+> the loop, and collapses to **218 TFLOPS / 8.7%**.
 > Upstream Triton no longer turns on LLVM's AMDGPU register-pressure trackers for gfx950
 > ([triton-lang/triton#11763](https://github.com/triton-lang/triton/pull/11763)); with the trackers
-> forced back on, the same build runs at 1043 TFLOPS with no spills. Under `llir` v6 holds at 1158
-> with 8 spills (on `gfx950-tutorial-v2.1` it spilled 129 and
-> collapsed to 226 TFLOPS). Either way, whether v6 spills is decided by the toolchain, not by the
-> kernel.
+> forced back on, the same build runs at 1080 TFLOPS. Under `llir` v6 holds at 1154 with 8
+> spills. Either way, whether v6 spills is decided by the toolchain, not by the kernel.
 
 There is no headroom left for the auxiliary work later kernels need — scales, bias, larger tiles.
 The closed-form register accounting, and the design change that opens headroom, is in
@@ -142,7 +140,7 @@ removes the remaining copies by pinning the MFMA accumulators to AGPRs
 
 Performance is collected using:
 ```bash
-python scripts/run_perf_table.py --kernel a16w16 --versions 5 6 --configs base llir --K 8192 --dtype fp16 --rocprof --allow-unreported
+python scripts/run_perf_table.py --kernel a16w16 --versions 5 6 --configs base llir --K 8192 --dtype fp16 --allow-unreported
 ```
 
 For an explanation of MFMA efficiency and how to measure it, see [MFMA Efficiency](../../../../../docs/mfma_efficiency.md).

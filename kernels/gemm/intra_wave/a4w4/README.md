@@ -56,12 +56,16 @@ faster.
 
 ## 4. Performance
 
-Measured on a well-performing MI355X, Triton `gfx950-tutorial-v3.0`, 4096×4096×32768, rocprof timing (1000 dispatches, last-100
-average), `llir+amdgcnas`:
+4096×4096×32768, `llir+amdgcnas`, Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back
+dispatches over rotating cold input sets, a 0.25 s warm-up then a 1 s window
+([`docs/benchmarking.md`](../../../../docs/benchmarking.md)), the median of three runs on one
+MI355X at its 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch in the middle of
+the window. The inputs are `randn` quantized to MXFP4
+([`mxfp4_inputs.py`](../../utils/mxfp4_inputs.py)).
 
 | Version | TFLOPS | MFMA Eff. |
 |---------|--------|-----------|
-| v0_sliceN  | 5350 | 81.4% |
-| v1_sliceMN | 5810 | 94.1% |
+| v0_sliceN  | 4988 | 70.5% |
+| v1_sliceMN | 5596 | 90.4% |
 
 See each version's README for the full per-config table.

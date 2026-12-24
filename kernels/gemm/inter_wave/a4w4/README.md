@@ -12,22 +12,23 @@ kernel versions, and the measured performance.
 
 | ver | dir | B-scale handling | K=8192 | K=32768 | loop MFMA eff |
 |---|---|---|---|---|---|
-| **v0** | [`v0_sliceMN`](v0_sliceMN/README.md) | N-sliced `[128,8]` halves → `ds_read_u8` + `v_perm` | 3584 | 4368 | ~67% |
-| **v1** | [`v1_combineBsc`](v1_combineBsc/README.md) | combined `[256,8]` → `ds_read_b64_tr_b8` | 4343 | 5047 | ~81% |
-| **v2** | [`v2_mfma32x32x64`](v2_mfma32x32x64/README.md) | v1's combined `[256,8]`; **32×32×64 MFMA** | **4463** | **5200** | **~99%** |
+| **v0** | [`v0_sliceMN`](v0_sliceMN/README.md) | N-sliced `[128,8]` halves → `ds_read_u8` + `v_perm` | 3644 | 4336 | ~55% |
+| **v1** | [`v1_combineBsc`](v1_combineBsc/README.md) | combined `[256,8]` → `ds_read_b64_tr_b8` | 4217 | **5036** | ~80% |
+| **v2** | [`v2_mfma32x32x64`](v2_mfma32x32x64/README.md) | v1's combined `[256,8]`; **32×32×64 MFMA** | **4281** | 4906 | **95–98%** |
 
 > [!IMPORTANT]
-> **v2 is the one to use.** On `gfx950-tutorial-v3.0` it leads v1 at every K: +5.4% at K=8192,
-> +3.8% at K=16384 (4946 vs 4742) and +1.7% at K=32768. It runs its loop at ~99% MFMA efficiency
-> against v1's ~81%, but its denser MFMA stream draws more power, so its margin depends on the clock
-> the die sustains: on a slower MI355X (measured on the v2.2 pin), v1 was ahead at K ≥ 16384.
-> `bench.py` defaults to v2 (`--version 2`).
+> **v2 is the most efficient version, but the fastest only at K=8192.** It leads v1 by +1.5% there
+> and trails it by 1.6% at K=16384 (4654 vs 4728). At K=32768 the two are level: v1 is 1–3% ahead in
+> the 1 s window, v2 1.7% ahead after 6 s of load. v2 runs its loop at
+> 95–98% MFMA efficiency against v1's ~80%, but its denser MFMA stream draws more power, so at the
+> 1400 W cap the GPU runs it at a lower clock (1376 vs 1704 MHz in the window at K=32768), which
+> takes the margin back. `bench.py` defaults to v2 (`--version 2`).
 
 **v2** ([`v2_mfma32x32x64`](v2_mfma32x32x64/README.md)) widens the MFMA **16×16×128 → 32×32×64**
-with a width-matched, bank-conflict-free LDS layout. That lifts loop MFMA efficiency to **~99%**
+with a width-matched, bank-conflict-free LDS layout. That lifts loop MFMA efficiency to **95–98%**
 and keeps it **spill-free at 244 VGPRs**, where v0 and v1 spill 26 and 12.
 
-**v1** eliminates v0's B-scale `v_perm` and is worth **+15%** over v0 at every K. It is the step v2 builds on.
+**v1** eliminates v0's B-scale `v_perm` and is worth **+15% to +16%** over v0 at every K. It is the step v2 builds on.
 **v0** is the pedagogical baseline that exposes the problem.
 
 ## 2. What changes from 16-bit to 4-bit
@@ -55,7 +56,7 @@ a8w8's.
 # v2 (recommended, bench.py's default): correctness + TFLOPS, docs/benchmarking.md protocol (from this kernel dir)
 python bench.py --version 2 --K 8192
 
-# rocprof cold-rotating TFLOPS + ATT MFMA efficiency + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a4w4 --version 2 --K 8192
 python scripts/collect_perf.py --kernel a4w4 --version 2 --K 32768
 

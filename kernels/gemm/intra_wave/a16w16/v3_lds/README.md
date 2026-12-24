@@ -294,15 +294,17 @@ Once this mindset is adopted, layout design becomes less mysterious and more pri
 
 ## Performance
 
-Measured on a well-performing MI355X, Triton `gfx950-tutorial-v3.0`, plain rocprofv3 with
-rotating tensors (1000 dispatches, last-100 average), 4096x4096x8192 fp16.
+Measured on one MI355X at its 1400 W power cap, Triton `gfx950-tutorial-v3.1`, 4096x4096x8192
+fp16: graph replay of back-to-back dispatches over rotating cold input sets, a 0.25 s warm-up and
+then a 1 s window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), median of three
+runs. MFMA efficiency is from an ATT trace of the dispatch in the middle of the window.
 
 Config: `base` (no compiler plugins).
 
 | Version         | TFLOPS | VGPRs | Spills | MFMA Eff. |
 |-----------------|--------|-------|--------|-----------|
-| v2_async_copy   |    673 |   358 |      0 |    32.27% |
-| v3_lds          |    746 |   420 |      0 |    42.27% |
+| v2_async_copy   |    673 |   358 |      0 |    27.37% |
+| v3_lds          |    776 |   420 |      0 |    32.15% |
 
 ## 6. What Comes Next
 

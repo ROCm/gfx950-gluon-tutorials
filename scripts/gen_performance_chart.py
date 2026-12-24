@@ -28,12 +28,11 @@ Bars = TFLOPS (left axis), red line = MFMA efficiency (right axis), one bar per
 (version, config).  Configs: base / llir / llir+amdgcnas. From v7 on the kernels pin their MFMA
 accumulators to AGPRs (cd_regclass) in every config; v0-v6 are unpinned.
 
-Data: a well-performing MI355X, Triton gfx950-tutorial-v3.0, 4096x4096x8192, FP16,
-rocprofv3 (1000 dispatches, last-100 avg),
-collected with:
-    python scripts/run_perf_table.py --kernel a16w16 --versions <v> \
-        --configs base llir llir+amdgcnas \
-        --K 8192 --dtype fp16 --rocprof --allow-unreported
+Data: one MI355X at its 1400 W power cap, Triton gfx950-tutorial-v3.1, 4096x4096x8192, FP16,
+timed with graph replay (0.25 s warm-up, then a 1 s window; docs/benchmarking.md), median of
+three runs; MFMA efficiency from ATT on the dispatch in the middle of the window. Collected with:
+    python scripts/run_perf_table.py --kernel a16w16 --versions 0 1 2 3 4 5 6 7 8 9 \
+        --K 8192 --dtype fp16
 
 Run:  python scripts/gen_performance_chart.py
       (writes kernels/gemm/intra_wave/a16w16/images/performance_chart.png)
@@ -54,24 +53,24 @@ CONFIGS = {
 
 # (version, config, TFLOPS, MFMA%) in plotting order.
 DATA = [
-    (0, "base", 542, 25.62),
-    (1, "base", 546, 25.90),
-    (2, "base", 673, 32.25),
-    (3, "base", 746, 43.10),
-    (4, "base", 1056, 57.29),
-    (5, "base", 1064, 58.50),
-    (5, "llir", 1209, 80.36),
-    (6, "base", 219, 8.51),
-    (6, "llir", 1158, 90.20),
-    (7, "base", 1223, 66.52),
-    (7, "llir", 1549, 97.33),
-    (7, "llir+amdgcnas", 1574, 98.06),
-    (8, "base", 1310, 71.55),
-    (8, "llir", 1555, 94.78),
-    (8, "llir+amdgcnas", 1583, 98.39),
-    (9, "base", 1354, 71.80),
-    (9, "llir", 1594, 95.88),
-    (9, "llir+amdgcnas", 1600, 98.40),
+    (0, "base", 542, 22.36),
+    (1, "base", 552, 21.92),
+    (2, "base", 673, 27.37),
+    (3, "base", 776, 32.15),
+    (4, "base", 1087, 49.05),
+    (5, "base", 1095, 50.24),
+    (5, "llir", 1177, 58.24),
+    (6, "base", 218, 8.71),
+    (6, "llir", 1154, 53.53),
+    (7, "base", 1154, 55.97),
+    (7, "llir", 1475, 91.57),
+    (7, "llir+amdgcnas", 1476, 93.30),
+    (8, "base", 1241, 69.87),
+    (8, "llir", 1476, 91.27),
+    (8, "llir+amdgcnas", 1485, 93.75),
+    (9, "base", 1276, 71.00),
+    (9, "llir", 1500, 92.75),
+    (9, "llir+amdgcnas", 1515, 95.21),
 ]
 
 x = list(range(len(DATA)))

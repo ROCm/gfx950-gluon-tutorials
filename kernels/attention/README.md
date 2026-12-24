@@ -6,15 +6,14 @@ architecture and differ in how they handle the softmax rescale.
 
 ![FMHA throughput, stock LLVM vs llirSched, for both kernels and against ROCm/FlyDSL](images/results.png)
 
-Tuned, `fmha_v4` reaches **1285 TFLOPS** at **89.2%** in-loop MFMA efficiency per SIMD, and
-`fmha_v3` 1213 at 81.0%. The reference point is ROCm/FlyDSL, which reaches **1304** on this shape
-from **84.8%** efficiency — so on this pin FlyDSL is **~1.4% ahead**, where on `v2.0` the two were
-level (1323 vs 1322). The orange bar in each group is the same kernel
-source built without the scheduling plugin. [§9](#9-results) works through what separates all five,
+Tuned, `fmha_v4` reaches **1288 TFLOPS** at **89.5%** in-loop MFMA efficiency per SIMD, and
+`fmha_v3` 1217 at 81.0%. The reference point is ROCm/FlyDSL, which reaches **1278** on this shape
+from **84.6%** efficiency, so `fmha_v4` is **0.8% ahead**. The orange bar in each group is the same
+kernel source built without the scheduling plugin. [§9](#9-results) works through what separates all five,
 and what each step costs.
 
-That efficiency number is what the rest of this document is about. 89.2% means the matrix pipe
-takes a new MFMA in 89.2% of the loop's cycles, and the missing 10.7% is time the SIMD spent
+That efficiency number is what the rest of this document is about. 89.5% means the matrix pipe
+takes a new MFMA in 89.5% of the loop's cycles, and the missing 10.5% is time the SIMD spent
 issuing something it could not hide behind one. So the design question is what *else* an FMHA
 kernel has to issue, and where that work can go.
 
@@ -49,7 +48,7 @@ to keep in mind is **`acc·alpha`**: `acc` is the largest live value in the kern
 it every tile is 64 vector instructions that are pure overhead whenever the row max did not
 actually move. [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) is the story of removing them.
 
-**Toolchain.** These kernels need Triton built from the [`gfx950-tutorial-v3.0`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.0)
+**Toolchain.** These kernels need Triton built from the [`gfx950-tutorial-v3.1`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.1)
 tag. They are written in upstream Gluon: `fmha_v4`'s per-wave skip uses `gl.map_elementwise`
 ([§5](#5-fmha_v3--fmha_v4-getting-under-the-budget)), so its stock build needs nothing beyond upstream Triton.
 [§9](#9-results) has the build and run commands.
@@ -520,21 +519,20 @@ with it on** — and 98 − 34 = 64 is exactly the 32 subtracts of each of the t
 34 that remain are the `max3` reduction, which is the part only the pacing can help.
 
 Measured at [§9](#9-results)'s shape and protocol — `B=32, S=8192, H=8, D=128, bf16`, non-causal, same GPU,
-rocprofv3 kernel time for TFLOPS (single run per configuration, `--launch jit`), an ATT instruction
-trace for the in-loop MFMA efficiency per SIMD. The top row sets `--scale-on-q 0` and is a single
-run; the bottom row is [§9](#9-results)'s tuned config and carries its three-round mean.
+TFLOPS the median of three runs, the in-loop MFMA efficiency per SIMD from an ATT trace of the
+dispatch in the middle of the window. The top row sets `--scale-on-q 0`; the bottom row is
+[§9](#9-results)'s tuned config.
 
 | | `fmha_v3` | `fmha_v4` |
 |---|---|---|
-| pacing, no fold | 1202 / 80.3% | 1280 / 88.0% |
-| pacing + `SCALE_ON_Q` | **1213 / 81.0%** | **1285 / 89.2%** |
+| pacing, no fold | 1198 / 80.3% | 1280 / 88.1% |
+| pacing + `SCALE_ON_Q` | **1217 / 81.0%** | **1288 / 89.5%** |
 
-The fold is worth **+0.7** and **+1.2 points** of efficiency on `fmha_v3` and `fmha_v4`; the pacing,
-measured at the `v2.3` re-pin when the plugin still had a switch for it, **+0.8** and **+2.1** (see
-the `v2.3` entry in [`CHANGELOG.md`](../../CHANGELOG.md)). The efficiency column is the firmer
-signal here. In throughput the fold is **+0.9%** and **+0.4%**, about the size of the tuned rows'
-round-to-round spread in [§9](#9-results) (0.4–0.5%), so the TFLOPS column alone does not separate
-the two settings.
+The fold is worth **+0.7** and **+1.4 points** of efficiency on `fmha_v3` and `fmha_v4`, and
+**+1.5%** and **+0.7%** of throughput. The first is well outside the round-to-round spread; the second
+is about the size of it (0.7% on the tuned `fmha_v4` row). The pacing can no longer be switched off (the
+plugin always inserts the `s_nop`s); its measurement from when it could is in
+[`CHANGELOG.md`](../../CHANGELOG.md).
 
 `SCALE_ON_Q` is not free: pre-scaling rounds `q · scale` back to the input dtype before the loop, so
 max error against the fp32 reference goes from 4.69e-04 to 7.84e-04 on `fmha_v3`, and from 7.38e-04
@@ -590,13 +588,13 @@ through:
 | demand exceeds capacity in a region | no ordering can win; the work itself has to shrink or move to another region | [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) |
 | demand fits, but measured efficiency sits far under the ceiling and windows are visibly empty | the ops are not where you put them — a pass moved them, or the request you made was unsatisfiable | [§6](#6-making-the-compiler-co-operate) |
 | a stage's tail is vector work while the matrix pipe is idle | the interleave was requested but never constructed | [§6](#6-making-the-compiler-co-operate) — declare it, don't pin it |
-| efficiency is at its ceiling but throughput is flat or worse | you bought cycles and paid for them in clock: a denser MFMA stream draws more power, and against a power cap that buys back frequency | not a scheduling problem — see the note below |
+| efficiency is at its ceiling but throughput is flat or worse | you bought cycles and paid for them in clock: a denser MFMA stream draws more current and power, and once the board is at a limit the firmware lowers the clock to stay within it | not a scheduling problem — see the note below |
 | a small delay at a stage head changes things sharply and non-monotonically | a phase relationship between two waves, not a quantity | [§7](#7-advanced-the-lds-burst-and-the-head-of-a-dot-cluster) — sweep it, bisection will mislead you |
 | two regions that should be identical report different op counts to the scheduler | something is being counted that never gets emitted (source modifiers like `fneg`, folded `max3`) | [§6](#6-making-the-compiler-co-operate) |
 | in-loop numbers are good but whole-dispatch throughput is not | prologue and drain are not amortizing — short loops, or too many pipeline stages | [§9](#9-results) |
 
 The habit underneath all of it: **judge a scheduling change by cycles, and a kernel by both cycles
-and wall time.** They disagree for real reasons — the power row above is one — and a change that
+and wall time.** They disagree for real reasons — the clock row above is one — and a change that
 improves one while flat on the other is usually still the right change.
 
 ### 8.3 What is gfx950-specific, and what is not
@@ -618,32 +616,27 @@ rest on.
 
 ## 9. Results
 
-`B=32, S=8192, H=8, D=128, bf16`, non-causal, a well-performing MI355X — ROCm/FlyDSL's published
-benchmark shape. TFLOPS is the mean of three runs of `rocprofv3 --kernel-trace` with
-`AMD_SERIALIZE_KERNEL=3`, averaging the last 100 of 1000 dispatches; MFMA efficiency and the loop
-fraction come from an ATT instruction trace of one dispatch. The five configurations were run
-**interleaved** — one of each, three times round — so any drift in the board hits every row
-equally. Round-to-round spread was 1.1 to 10.2 TFLOPS, widest on FlyDSL, whose first round was its lowest.
+`B=32, S=8192, H=8, D=128, bf16`, non-causal — ROCm/FlyDSL's published benchmark shape — on one
+MI355X at its 1400 W power cap, Triton `gfx950-tutorial-v3.1`. TFLOPS is the median of three runs
+of the tutorial's timing protocol ([`docs/benchmarking.md`](../../docs/benchmarking.md)): graph
+replay of back-to-back dispatches over rotating input sets, a 0.25 s warm-up, then a 1 s window.
+MFMA efficiency, the loop fraction and the cycles per iteration come from an ATT instruction trace
+of the dispatch in the middle of the window. The five configurations were run **interleaved** — one
+of each, three times round — so any drift in the board hits every row equally. Round-to-round
+spread was under 0.7% on every row.
 
 | | TFLOPS | MFMA eff / SIMD | in loop | cyc/iter |
 |---|---:|---:|---:|---:|
-| *ROCm/FlyDSL* — its own tuned config | *1304* | 84.8% | 94.2% | 4831 |
-| **`fmha_v4`** — llirSched, `SCALE_ON_Q=1` | **1285** | **89.2%** | 89.9% | **4591** |
-| **`fmha_v3`** — llirSched, `SCALE_ON_Q=1` | **1213** | 81.0% | 91.9% | 5058 |
-| `fmha_v4` — stock LLVM, no plugin, no env | 1171 | 68.7% | 91.8% | 5965 |
-| `fmha_v3` — stock LLVM, no plugin, no env | 1116 | 64.7% | 93.3% | 6332 |
+| **`fmha_v4`** — llirSched, `SCALE_ON_Q=1` | **1288** | **89.5%** | 90.6% | **4577** |
+| *ROCm/FlyDSL* — its own tuned config | *1278* | 84.6% | 93.9% | 4842 |
+| **`fmha_v3`** — llirSched, `SCALE_ON_Q=1` | **1217** | 81.0% | 91.7% | 5057 |
+| `fmha_v4` — stock LLVM, no plugin, no env | 1181 | 68.7% | 91.7% | 5965 |
+| `fmha_v3` — stock LLVM, no plugin, no env | 1127 | 64.7% | 93.1% | 6332 |
 
-At the `v2.3` re-pin, the `v2.2` build re-measured on the same GPU the same day put the tuned
-`fmha_v4` at 1261 TFLOPS / 84.7% / 4836 cyc/iter and the tuned `fmha_v3` at 1191 / 76.9% / 5330,
-so that pin was worth about **+2%** of throughput and **+4.6** and **+4.1 points** of in-loop
-efficiency on the tuned rows, with the stock rows moving by less than 1%; `v3.0` compiles these
-kernels to the same code (same cycles per iteration). What changed in `v2.3` is below, and in its
-entry in [`CHANGELOG.md`](../../CHANGELOG.md).
-
-**What lazy rescaling is worth** is the distance between the two kernels: **+4.9%** on stock LLVM
-(1116 → 1171) and **+6.0%** tuned (1213 → 1285). The efficiency column says something the throughput
-column does not, though. Stock LLVM barely tells the two kernels apart where it counts — 64.7%
-against 68.7%, **+4.0 points** — while the tuned rows are **8.3 points** apart, twice as far.
+**What lazy rescaling is worth** is the distance between the two kernels: **+4.8%** on stock LLVM
+(1127 → 1181) and **+5.9%** tuned (1217 → 1288). The efficiency column says something the throughput
+column does not, though. Stock LLVM barely tells the two kernels apart where it counts — 64.7% against
+68.7%, **+4.0 points** — while the tuned rows are **8.5 points** apart, twice as far.
 Lazy rescaling does not make the loop faster by itself: it *frees budget* ([§5](#5-fmha_v3--fmha_v4-getting-under-the-budget)), and only something
 downstream that spends that budget converts it into cycles. A design that creates headroom only pays
 if something spends it. **Its price** is that the per-wave skip needs a real branch — `gl.map_elementwise` with a
@@ -651,71 +644,35 @@ generated scalar body that takes all 64 of a thread's accumulator elements — a
 clusters enough that part of the softmax has to be moved between them by hand ([§5](#5-fmha_v3--fmha_v4-getting-under-the-budget)).
 
 **What the scheduling is worth** is the distance within each kernel, from its stock build to its
-tuned one: **+8.7%** of throughput on `fmha_v3` and **+9.9%** on `fmha_v4`, and in efficiency terms
-**+16.3** and **+20.6 points**. It is the larger of the two effects, and everything in [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) and
-[§6](#6-making-the-compiler-co-operate) lives in that gap. **Its price** is that the interleave has to be *declared* rather than left
+tuned one: **+8.0%** of throughput on `fmha_v3` and **+9.0%** on `fmha_v4`, and in efficiency terms
+**+16.3** and **+20.8 points**. It is the larger of the two effects, and everything in [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) and
+[§6](#6-making-the-compiler-co-operate) lives in that gap. Throughput moves much less than efficiency
+mostly because the denser MFMA stream draws more current. These kernels are **current-bound**: they
+draw 1300–1340 W, below the 1400 W power cap, and the sustained-current limit of the rails that feed
+the XCDs holds the clock ([`docs/benchmarking.md`](../../docs/benchmarking.md)). The tuned builds run at
+about 1520 MHz (`fmha_v4`) and 1560 MHz (`fmha_v3`), the stock ones at about 1770 MHz — the
+"bought cycles, paid in clock" row of [§8.2](#82-diagnosing-a-kernel-budget-it-measure-it-route-the-gap).
+**Its price** is that the interleave has to be *declared* rather than left
 to the machine scheduler — every vector op assigned to a specific MFMA's shadow and emitted as a
 `sched_group_barrier` sequence for IGroupLP to construct — and the ops then kept in the cluster
 they were assigned to ([§6](#6-making-the-compiler-co-operate)).
 
-**The ceilings from [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) still frame the tuned rows.** `fmha_v4`'s demand fits its window, so its
-ceiling is 100% and it reaches 89.2%. `fmha_v3` leaves 4 × 48 = 192 cycles exposed per loop body
+**The ceilings from [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) frame the tuned rows.** `fmha_v4`'s demand fits its window, so its
+ceiling is 100% and it reaches 89.5%. `fmha_v3` leaves 4 × 48 = 192 cycles exposed per loop body
 against 2048 of MFMA, so its ceiling is 2048/2240 = **91.4%** and it reaches 81.0%. The two are
-8.3 points apart while their ceilings are 8.6 apart — so the whole difference is still work
-`fmha_v3`'s budget cannot absorb rather than a worse schedule. Both now sit about **10.5 points**
-below their own ceiling (10.7 and 10.4), against ~5.5 on the `gfx950-tutorial-v2.0` measurement and
-~15 on `v2.1` and `v2.2`: those two toolchains gave up roughly 9 points of in-loop MFMA efficiency
-on both kernels, and this pin takes about half of that back.
-
-**Both moves come from the barriers `ConvertWarpPipeline` places, not from LLVM.**
-
-*What cost 9 points in `v2.1`.* `v2.0` placed the loop-carried wrap-around barrier at the **top**
-of the loop body unconditionally, so that barrier's `setprio` primed cluster 0's priority every
-iteration. `v2.1` gates that behind `shouldPlaceBackedgeBarrierAtHead()` and keeps `setprio` at
-section ends instead, and upstream still does at `v2.3`. Rebuilding v2.1 with `v2.0`'s
-`ConvertWarpPipeline.cpp` and `warp_pipeline.py` and changing nothing else recovered `fmha_v4` to
-**1327 TFLOPS at 91.7%** in-loop MFMA (4467 cyc/iter) against the v2.0 published 1323 / 94.2%, and
-`fmha_v3` to **1265** (measured on v2.1, 2026-09-03; not repeated on this pin).
-
-*What gives 4.5 back in `v2.3`.* The loop alternates four memory stages (`ds_read`s and the next
-tile's `buffer_load`s) with four compute stages (16 MFMAs and the softmax work in their shadow),
-and a barrier closes each stage. A barrier is either plain (`s_barrier`) or *local*
-(`s_waitcnt lgkmcnt(0)`, then `s_barrier`: every LDS access of this wave has completed before the
-other wave runs). Which one a boundary gets depends on whether the LDS accesses of the stages around
-it conflict, and
-[triton-lang/triton#11719](https://github.com/triton-lang/triton/pull/11719) makes that test
-direction-aware: a `ds_read` followed by a direct-to-LDS refill of the same buffer now counts, where
-it used to be filtered out together with the opposite order. It is a correctness change, and here
-it turns the barrier that closes each memory stage from plain into local. The speed-up is a side
-effect of where the waits go:
-
-| per loop body | `v2.2` | `v2.3` |
-|---|---:|---:|
-| LDS waits inside the compute stages, between the MFMAs | 42 | 0 |
-| LDS waits at the end of the memory stages | 0 | 4 |
-| instructions | 594 | 556 |
-
-With a plain barrier LLVM waits for each `ds_read` result where it is first used, which is inside
-the next compute stage: a staircase of `s_waitcnt lgkmcnt(14)` … `lgkmcnt(0)` spread through the
-MFMA chain. With a local barrier one wait at the end of the memory stage covers them all. Nothing
-else in the loop changes. The compiler flags are not part of it: the assembly is identical with the
-register-pressure trackers forced on, with FP fusion turned back on, and the efficiency follows the
-Triton build when the two AMD codegen LLVMs are swapped (84.7% with `v2.2`'s Triton and either
-LLVM, 89.2% with `v2.3`'s). The 8-wave GEMMs are not affected: their barriers and waits are the
-same on both pins.
-
-The two LLVM bugs recorded in [`CHANGELOG.md`](../../CHANGELOG.md) hit the GEMM kernels; neither
-was shown to affect these.
+8.5 points apart while their ceilings are 8.6 apart — so the whole difference is still work
+`fmha_v3`'s budget cannot absorb rather than a worse schedule. Both sit about **10.5 points**
+below their own ceiling (10.5 and 10.4).
 
 **On the FlyDSL row.** ROCm/FlyDSL at
 [`63eb891`](https://github.com/ROCm/FlyDSL/tree/63eb891/kernels/attention) (`v0.2.4-26-g63eb891`),
 `build_flash_attn_dualwave_swp_module` in its own tuned configuration, timed by
-[`scripts/fly_kernel_time.py`](../../scripts/fly_kernel_time.py) under the same protocol as our
-rows: **1304 TFLOPS** (1296.9 / 1306.2 / 1308.0), re-measured on this pin on the same GPU,
-interleaved with the `fmha_v4` rounds (1279.4 / 1285.8 / 1290.2) so the two sides share thermal
-state. Its ATT figures are unchanged from the `v2.0` measurement — 84.8% vs 84.7%, 94.2% loop
-fraction both times, 4831 vs 4837 cyc/iter — which is expected: **FlyDSL does not go through Triton**, so no
-Triton or LLVM change reaches it. That is what makes it a useful control here.
+[`scripts/fly_kernel_time.py`](../../scripts/fly_kernel_time.py) with the same sets, warm-up and
+window as our rows (its launcher is not captured in a graph, so the dispatches are issued eagerly,
+back to back, and timed from a `rocprofv3 --kernel-trace` of the window): **1278 TFLOPS**
+(1282.2 / 1278.3 / 1277.3), interleaved with `fmha_v4` rounds (1285.4 / 1290.6 / 1290.6) so
+the two sides share thermal state. FlyDSL does not go through Triton, so no Triton or LLVM change
+reaches it, which makes it a useful control when the pin moves.
 
 > [!NOTE]
 > The runtime is the `flydsl==0.2.4` PyPI wheel (installed on the side, off the main environment's
@@ -724,22 +681,18 @@ Triton or LLVM change reaches it. That is what makes it a useful control here.
 > *kernel* is the pinned one but the *compiler* is v0.2.4. Reproducing the exact `63eb891` build
 > needs a from-source build of its embedded MLIR.
 
-**What this changes.** On `v2.0` `fmha_v4` matched FlyDSL (1323 vs 1322) from a much higher in-loop
-efficiency (94.2% vs 84.7%) — it was doing more per cycle and spending it on a shorter loop
-fraction. On `v2.1` and `v2.2` it had lost ~9 points of that efficiency and sat level with FlyDSL
-(84.6% vs 84.9% on `v2.2`), so FlyDSL's better loop fraction decided it by 3.4%. On this pin
-`fmha_v4` is 4.6 points ahead again in the loop (89.2% vs 84.8%) and still behind on loop fraction
-(89.9% vs 94.2%), and the gap is down to 1.4%. The head-barrier experiment above says the rest is
-also the toolchain's rather than a design difference, but it has not been repeated on this pin.
+**Against FlyDSL**, `fmha_v4` does more per cycle inside the loop (89.5% against 84.6%) but spends
+less of the kernel in it (90.6% against 93.9%), and lands
+0.8% ahead.
 
 ### Building and running
 
 The kernels need Triton built from the
-[`gfx950-tutorial-v3.0`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.0)
+[`gfx950-tutorial-v3.1`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.1)
 tag. Build it with default symbol visibility so the scheduler plugin can resolve LLVM symbols:
 
 ```bash
-git clone https://github.com/triton-lang/triton -b gfx950-tutorial-v3.0 /tmp/triton
+git clone https://github.com/triton-lang/triton -b gfx950-tutorial-v3.1 /tmp/triton
 cd /tmp/triton && TRITON_EXT_ENABLED=1 pip install -e .      # Triton requires Python >= 3.11 at this pin
 ```
 
@@ -757,14 +710,20 @@ already the defaults: `SCALE_ON_Q` is on unless you pass `--scale-on-q 0`, and t
 mem stages with two `s_nop`s on its own (built in, not configurable). `bench.py` and
 `scripts/fa_kernel_time.py` (same environment) report TFLOPS with the tutorial's timing protocol
 ([`docs/benchmarking.md`](../../docs/benchmarking.md)): graph replay of back-to-back dispatches,
-a warm-up, then a measurement window. The numbers in [§9](#9-results) and
-[§8](#8-applying-this-to-your-own-kernel) were taken earlier with serialized `rocprofv3` timing
-(last 100 of 1000 dispatches); to measure under the current protocol:
+a warm-up, then a measurement window. `fa_kernel_time.py --att` adds the other three columns of
+the table in [§9](#9-results), from an ATT trace of the dispatch in the middle of the window (it
+needs the ATT decoder, see [`scripts/README.md`](../../scripts/README.md)):
 
 ```bash
 FA_MODULE=fmha_v4 DISABLE_LLVM_OPT=disable-machine-sink \
 LLVM_PASS_PLUGIN_PATH=$PWD/../../plugins/llir_scheduler/libLlirSched.so \
-python ../../scripts/fa_kernel_time.py --batch 32 --hq 8 --hk 8 --seqlen 8192
+python ../../scripts/fa_kernel_time.py --batch 32 --hq 8 --hk 8 --seqlen 8192 --att
+```
+
+The FlyDSL row, from the repository root, with a FlyDSL checkout at the pin above:
+
+```bash
+python scripts/fly_kernel_time.py --flydsl-root /path/to/FlyDSL --batch 32 --seqlen 8192 --hq 8 --d 128 --att
 ```
 
 ## 10. Where to go deeper
