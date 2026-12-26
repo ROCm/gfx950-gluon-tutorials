@@ -217,13 +217,12 @@ the [changelog](../CHANGELOG.md). How the scripts take a thread trace now, and w
 > always comes from the timing run.
 
 The perf-table scripts used to trace dispatch 15: a `do_bench` warm-up run 2.8 ms after the load
-started, in the dip of §4 (210-223 us against ~190 us later). They also took the TFLOPS column
-from the `do_bench` run inside the ATT-profiled process (1283 TFLOPS against 1394 without the
-profiler). Now the TFLOPS come from a separate timing run, and the trace is taken inside the new
-method itself: the same `bench.py` timed run (graph replay, rotating sets, 0.25 s warm-up, 1 s
-window) runs under `rocprofv3 --att`, and the ATT config names the dispatch in the middle of the
+started, in the dip of §4. They also took the TFLOPS column from the `do_bench` run inside the
+ATT-profiled process, which the profiler slows down. Now the TFLOPS come from a separate timing run,
+and the trace is taken inside the new method itself: the same `bench.py` timed run (graph replay,
+rotating sets, 0.25 s warm-up, 1 s window) runs under `rocprofv3 --att`, and the ATT config names the dispatch in the middle of the
 window (`graph_timer.att_dispatch`). Dispatch 15 ran at 1.1-1.3 GHz, because the power the load
-draws in its first 2 ms makes the firmware cut the clock limit to ~1.4 GHz. In the window it runs
+draws in its first 2 ms makes the firmware cut the clock limit to ~1.45 GHz. In the window it runs
 at ~1.65 GHz, and that matters for the cycle counts: memory latency is fixed in nanoseconds (the
 memory and fabric clocks have one level each), so at the higher clock more of it shows up as
 stall cycles. For a16w16 v9 the in-loop MFMA efficiency is ~98% at dispatch 15 and ~95% in the

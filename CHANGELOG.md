@@ -5,7 +5,7 @@ compiler / Triton evolution.
 
 ---
 
-## Unreleased — one timing method for every `bench.py`, one Triton pin (`gfx950-tutorial-v3.1`)
+## 2026-12-25 — One timing method for every `bench.py`, one Triton pin (`gfx950-tutorial-v3.1`)
 
 Every `bench.py`, `run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py` now times with
 [`scripts/graph_timer.py`](scripts/graph_timer.py), and every MI355X table in the kernel READMEs,
