@@ -19,23 +19,27 @@ Instead of the MFMA scheduler + AGPR-pinned accumulators + amdgcnas, they launch
 
 ## 2. Performance
 
-Measured on a well-performing MI355X, 4096×4096, Triton `gfx950-tutorial-v3.0`, plain rocprofv3
-with rotating tensors (which carries the always-on warp-pipeline barrier, #10840); rocprof cold-rotating (1000 dispatches, last-100 average), per-SIMD loop MFMA efficiency. One headline shape per data type — FP16 K=8192, BF8 K=16384, MXFP4 K=32768:
+4096×4096, Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back dispatches over rotating
+cold input sets, a 0.25 s warm-up then a 1 s window ([`docs/benchmarking.md`](../../../docs/benchmarking.md)),
+the median of three runs on one MI355X at its 1400 W power cap; per-SIMD loop MFMA efficiency from
+an ATT trace of the dispatch in the middle of the window. One headline shape per data type — FP16
+K=8192, BF8 K=16384, MXFP4 K=32768:
 
 | Kernel | K | TFLOPS / MFMA eff | VGPR / spills |
 |---|---|---|---|
-| inter_wave/a16w16 (fp16) | 8192 | 1502 / 99.84% | 242 / 0 |
-| inter_wave/a8w8 (BF8) | 16384 | 3123 / 99.84% | 256 / 8 |
-| inter_wave/a4w4 `v0` (MXFP4) | 32768 | 4368 / 67.14% | 256 / 26 |
-| inter_wave/a4w4 `v1` (MXFP4) | 32768 | 5047 / 81.32% | 256 / 12 |
-| inter_wave/a4w4 `v2` (MXFP4) | 32768 | 5200 / 98.90% | 244 / 0 |
+| inter_wave/a16w16 (fp16) | 8192 | 1452 / 98.58% | 242 / 0 |
+| inter_wave/a8w8 (BF8) | 16384 | 3111 / 97.04% | 256 / 8 |
+| inter_wave/a4w4 `v0` (MXFP4) | 32768 | 4336 / 55.74% | 256 / 26 |
+| inter_wave/a4w4 `v1` (MXFP4) | 32768 | 5036 / 80.66% | 256 / 12 |
+| inter_wave/a4w4 `v2` (MXFP4) | 32768 | 4906 / 98.06% | 244 / 0 |
 
 ## 3. Running
 
-Run them with the shared `scripts/collect_perf.py` (from the repo root, no env vars). It always
-drives `rocprofv3` — there is **no `--rocprof` flag**: a `--kernel-trace` pass measures TFLOPS
-(around an internal `bench.py --rocprof` run) and a `--att` pass measures per-SIMD loop MFMA
-efficiency. Use `--skip-trace` / `--skip-att` to run just one.
+Run them with the shared `scripts/collect_perf.py` (from the repo root, no env vars). A timing
+pass measures TFLOPS with `bench.py`'s timing ([`docs/benchmarking.md`](../../../docs/benchmarking.md);
+`--rocprof` adds a kernel-trace cross-check), and an ATT pass measures per-SIMD loop MFMA
+efficiency on the dispatch in the middle of that run's window (ATT serializes that dispatch, which
+raises its clock but not its cycle counts). `--skip-att` skips the ATT pass.
 
 ```bash
 python scripts/collect_perf.py --kernel a16w16 --K 8192  --dtype fp16

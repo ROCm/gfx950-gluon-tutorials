@@ -51,25 +51,29 @@ for a `[128,8]` half because there the 128-N span equals the tile's N.
 
 ## 2. Performance
 
-A well-performing MI355X, gfx950, 4096×4096, MXFP4, no-AGPR, Triton `gfx950-tutorial-v3.0`, rocprof cold-rotating
-(`--rotating-buffer-size 2048` for K ≥ 16384):
+MI355X, gfx950, 4096×4096, MXFP4, no-AGPR, Triton `gfx950-tutorial-v3.1`: graph replay of
+back-to-back dispatches over rotating cold input sets (`randn` quantized to MXFP4), a 0.25 s
+warm-up then a 1 s window
+([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), the median of three runs at the
+1400 W power cap; per-SIMD loop MFMA efficiency from an ATT trace of the dispatch in the middle of
+the window.
 
 | K | v0 TFLOPS | **v1 TFLOPS** | v0 MFMA | **v1 MFMA** | speedup |
 |---|---|---|---|---|---|
-| 8192  | 3584 | **4343** | 65.9% | **80.9%** | +15.0% |
-| 16384 | 4119 | **4742** | 65.6% | **81.2%** | +15.1% |
-| 32768 | 4368 | **5047** | 67.1% | **81.3%** | +15.2% |
+| 8192  | 3644 | **4217** | 54.9% | **78.7%** | +15.7% |
+| 16384 | 4112 | **4728** | 54.9% | **80.4%** | +15.0% |
+| 32768 | 4336 | **5036** | 55.7% | **80.7%** | +16.1% |
 
 Codegen (K=8192): B-scale `v_perm` **11 → 0**, `ds_read_u8` **16 → 0**; VGPR/spills
 **256 / 26 → 256 / 12**.
 
 ```bash
-# correctness + do_bench TFLOPS (from this v1_combineBsc dir)
+# correctness + TFLOPS, docs/benchmarking.md protocol (from this v1_combineBsc dir)
 python ../bench.py --version 1 --K 8192
 
-# rocprof cold-rotating TFLOPS + MFMA eff + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a4w4 --version 1 --K 8192
-python scripts/collect_perf.py --kernel a4w4 --version 1 --K 32768 --rotating-buffer-size 2048
+python scripts/collect_perf.py --kernel a4w4 --version 1 --K 32768
 ```
 
 ## 3. The remaining `ds_read` stall — scaled MFMA vs the SP bus

@@ -693,7 +693,7 @@ def v1_sliceMN(
     gl.amd.cdna4.buffer_store(c_br, c_base, c_br_offsets)
 
 
-def matmul(a, b, a_scales, b_scales, schedule_hint="mfma-schedule"):
+def matmul(a, b, a_scales, b_scales, schedule_hint="mfma-schedule", c=None):
     # A:        (M, K//2)  uint8 K-contiguous (packed FP4)
     # B:        (N, K//2)  uint8 K-contiguous (packed FP4)
     # A_scales: (M, K//32) uint8 e8m0
@@ -706,7 +706,8 @@ def matmul(a, b, a_scales, b_scales, schedule_hint="mfma-schedule"):
     BLOCK_M, BLOCK_N, BLOCK_K = 256, 256, 256
     num_warps = 4
 
-    c = torch.empty((M, N), device=a.device, dtype=torch.bfloat16)
+    if c is None:  # pass c to reuse an output buffer (bench.py rotates them)
+        c = torch.empty((M, N), device=a.device, dtype=torch.bfloat16)
     GRID_MN = triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N)
     grid = (GRID_MN, 1)
     NUM_XCDS = 8

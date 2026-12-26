@@ -33,8 +33,10 @@ MFMA efficiency printed in red inside each bar. Two groups, one per kernel, with
 the stock-LLVM build leftmost in each so the left-to-right reading is "what the
 scheduler adds". ROCm/FlyDSL sits with fmha_v4 as the external reference.
 
-The numbers mirror section 9 of the attention README (MI355X, gfx950, rocprofv3
-kernel time, plain rocprofv3); edit the `groups` table below when they change.
+The numbers mirror section 9 of the attention README (MI355X, gfx950, the tutorial's
+timing protocol: graph replay, 0.25 s warm-up + 1 s window, median of three runs;
+efficiency from ATT of the dispatch in the middle of the window); edit the
+`groups` table below when they change.
 
     python scripts/plot_fmha_summary.py
 """
@@ -57,12 +59,12 @@ groups = [
     (
         "fmha_v3",
         "eager rescale",
-        [("stock", 1116, 64.7), ("tuned", 1213, 81.0)],
+        [("stock", 1127, 64.7), ("tuned", 1217, 81.0)],
     ),
     (
         "fmha_v4",
         "lazy rescale",
-        [("stock", 1171, 68.7), ("tuned", 1285, 89.3), ("ref", 1304, 84.7)],
+        [("stock", 1181, 68.7), ("tuned", 1288, 89.5), ("ref", 1278, 84.6)],
     ),
 ]
 COLOR = {"stock": C_STOCK, "tuned": C_TUNED, "ref": C_REF}

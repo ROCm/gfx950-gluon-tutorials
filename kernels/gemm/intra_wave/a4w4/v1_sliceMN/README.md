@@ -74,21 +74,23 @@ quadrant is always in registers right before its DOT.
 
 ## 3. Performance
 
-Measured on a well-performing MI355X, Triton `gfx950-tutorial-v3.0`, 4096×4096×K, rocprof timing (1000 dispatches, last-100
-average), one config per invocation:
+Triton `gfx950-tutorial-v3.1`, 4096×4096×K: graph replay of back-to-back dispatches over
+rotating cold input sets (`randn` quantized to MXFP4), a 0.25 s warm-up then a 1 s window
+([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), the median of three runs on one
+MI355X at its 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch in the middle of
+the window:
 
 | Config (K=32768) | v0_sliceN | v1_sliceMN | v1 MFMA Eff. |
 |------------------|-----------|------------|--------------|
-| base | 4711 (16 spills) | 5188 | 67.9% |
-| llir | 5142 (28 spills) | 5677 | 84.2% |
-| llir+amdgcnas | 5350 (28 spills) | 5810 | 94.1% |
+| base | 4482 (16 spills) | 4769 | 67.8% |
+| llir | 4885 (28 spills) | 5384 | 83.0% |
+| llir+amdgcnas | 4988 (28 spills) | 5596 | 90.4% |
 
 Both versions pin their accumulators to AGPRs (`cd_regclass="a"` on every `mfma_scaled`), so
-every row runs with no `v_accvgpr_*` copies in the loop. `llir` is worth +9.9% on v1_sliceMN and
-`amdgcnas` another +3.0% and nearly 10 points of MFMA efficiency, the largest amdgcnas gain in
+every row runs with no `v_accvgpr_*` copies in the loop. `llir` is worth +12.9% on v1_sliceMN and
+`amdgcnas` another +3.9% and 7.4 points of MFMA efficiency, the largest amdgcnas gain in
 the tutorial. With the accumulators pinned, v0_sliceN spills (outside the loop); v1_sliceMN's
-balanced M+N tiling does not. (On `gfx950-tutorial-v2.1`, without pins, `llir` alone spilled 186
-registers on v0_sliceN and 12 on v1_sliceMN.)
+balanced M+N tiling does not.
 
 ## 4. How to Run
 

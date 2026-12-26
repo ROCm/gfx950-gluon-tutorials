@@ -111,25 +111,27 @@ derivation is in [`docs/warp_pipelining.md §7`](../../../../docs/warp_pipelinin
 ## 3. Performance
 
 MI355X, gfx950, 4096×4096, fp16, **no-AGPR** (`amdgpu-agpr-alloc=0,0` via `llvm_fn_attrs`),
-Triton `gfx950-tutorial-v3.0`, rocprof cold-rotating (`--rotating-buffer-size 2048`). This
-kernel (`scripts/collect_perf.py`) vs the 4-wave [`intra_wave/v9`](../../intra_wave/a16w16/v9_beyond_hotloop/README.md)
-reference (`scripts/run_perf_table.py --configs llir+amdgcnas --rocprof`):
+Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back dispatches over rotating cold input
+sets, a 0.25 s warm-up then a 1 s window ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)),
+the median of three runs at the 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch
+in the middle of the window. This kernel (`scripts/collect_perf.py`) vs the 4-wave
+[`intra_wave/v9`](../../intra_wave/a16w16/v9_beyond_hotloop/README.md) reference
+(`scripts/run_perf_table.py --configs llir+amdgcnas`):
 
 | K | this kernel TFLOPS | this kernel MFMA eff | `intra_wave/v9` TFLOPS | `intra_wave/v9` MFMA eff |
 |---|---|---|---|---|
-| 8192  | 1502 | 99.84% | **1600** | 98.32% |
-| 16384 | 1541 | 99.42% | **1657** | 97.47% |
-| 32768 | 1308 | 80.52% | **1318** | 71.84% |
+| 8192  | 1452 | 98.58% | **1515** | 95.21% |
+| 16384 | 1500 | 97.04% | **1522** | 95.30% |
+| 32768 | 1307 | 64.82% | 1320 | 64.61% |
 
 VGPRs / spills: this kernel **242 / 0**, `intra_wave/v9` **456 / 0**.
 
-**The 4-wave route leads at every K**, by **~8.6%** at K=8192 (1600 vs 1502), **~10.5%** at 16384
-(1657 vs 1541) and **~1.0%** at 32768 (1318 vs 1308). This kernel wins on loop MFMA efficiency at
-K=8192 and 16384 (99.84%, 99.42%); at K=32768 both fall away as the buffer-load stall sets in, to
-the same level (80.52% vs 71.84%). (MFMA-eff is a single-dispatch ATT reading —
-treat the last digit as noise. `intra_wave/v9` at K=16384 has two levels: about one run in four
-reads ~1540 instead of ~1655, on this pin and the previous one; see the v2.3 entry in
-[`CHANGELOG.md`](../../../../CHANGELOG.md).)
+**The 4-wave route leads at K=8192 and 16384**, by **~4.3%** at K=8192 (1515 vs 1452) and
+**~1.4%** at 16384 (1522 vs 1500); at 32768 the two are level (1320 vs 1307, with this kernel's runs
+spreading by 5%). This kernel wins on
+loop MFMA efficiency at every K (98.58% vs 95.21% at K=8192, 97.04% vs 95.30% at 16384); at K=32768
+both fall away as the buffer-load stall sets in (64.82% vs 64.61%). (MFMA-eff is a
+single-dispatch ATT reading — treat the last digit as noise.)
 
 ### Trace (MI355X, K=8192)
 
@@ -153,14 +155,14 @@ via the two different scheduling models (wave-level ping-pong vs compiler interl
 ## 4. Running
 
 ```bash
-# correctness + do_bench TFLOPS (from this kernel dir)
+# correctness + TFLOPS, docs/benchmarking.md protocol (from this kernel dir)
 python bench.py --K 8192 --dtype fp16
 
-# rocprof cold-rotating TFLOPS + MFMA efficiency (ATT) + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a16w16 --K 8192 --dtype fp16
 
 # large K needs a bigger rotating buffer to stay cold (≥3 copies)
-python scripts/collect_perf.py --kernel a16w16 --K 32768 --dtype fp16 --rotating-buffer-size 2048
+python scripts/collect_perf.py --kernel a16w16 --K 32768 --dtype fp16
 ```
 
 Drop `--K` to sweep all sizes, `--dtype` to run fp16 + bf16. Clear `~/.triton/cache` after
@@ -176,7 +178,7 @@ patch needed, and it survives a Triton rebuild.
   `matmul_kernel_only` / `matmul` (launch wrappers), `MIN_K`, `KERNEL_NAME`.
 - `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle) is imported from the shared
   [`kernels/gemm/utils/common.py`](../../utils/common.py) (`bench.py` puts it on the path).
-- `bench.py` — correctness + do_bench TFLOPS + `--rocprof` rotating-tensor mode.
+- `bench.py` — correctness + TFLOPS (graph-replay protocol, `scripts/graph_timer.py`) + `--rocprof` profiler mode.
 - Perf is collected with the shared [`scripts/collect_perf.py`](../../../../scripts/collect_perf.py)
   (`--kernel a16w16`); VMEM-latency counters with
   [`scripts/collect_counters.py`](../../../../scripts/collect_counters.py).

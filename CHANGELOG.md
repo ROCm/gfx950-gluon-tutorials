@@ -5,6 +5,115 @@ compiler / Triton evolution.
 
 ---
 
+## 2026-12-25 — One timing method for every `bench.py`, one Triton pin (`gfx950-tutorial-v3.1`)
+
+Every `bench.py`, `run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py` now times with
+[`scripts/graph_timer.py`](scripts/graph_timer.py), and every MI355X table in the kernel READMEs,
+and every MI300X number in [`kernels/gemm/gfx942/`](kernels/gemm/gfx942/README.md), is re-measured
+with it. What the new method does, against the two ways the repository timed
+kernels before (the rules and why: [`docs/benchmarking.md`](docs/benchmarking.md)):
+
+| | New method (`graph_timer.py`) | Old: `bench.py` (`triton.testing.do_bench`) | Old: published tables (`run_perf_table.py --rocprof`, `fa_kernel_time.py`) |
+|---|---|---|---|
+| Input data | `randn` for every GEMM; MXFP4 quantized from `randn` the OCP MX way ([`mxfp4_inputs.py`](kernels/gemm/utils/mxfp4_inputs.py)). A power-bound kernel's speed depends on its data: zeros run 23% faster than `randn`, uniform `[0, 1)` 3-5% faster | `randn` for a16w16; uniform random FP4 codes and scales for a4w4 | the same |
+| How dispatches are issued | a CUDA graph of ~20 ms of back-to-back dispatches, replayed with two replays queued: no host launch cost and no gap between dispatches | one Python launch per call, with a cache-clearing kernel and an event pair around each | one Python launch per dispatch with `AMD_SERIALIZE_KERNEL=3`: the host waits for each dispatch, so the GPU idles for the host's launch time before the next: ~25 us for a16w16 v9 (busy 88% of the time), ~137 us with the amdgcnas plugin, whose hook hashes its source files on every launch (busy 56%) |
+| What is timed | one CUDA event pair around all the replays of the window: window time / dispatches (a mean); ~0.1 s segments give the spread and drift | an event pair around each call, which also holds the ~5.6 us from the clearing kernel to the GEMM; median of the calls | each dispatch's kernel-trace duration; mean of the last 100 of 1000 |
+| Cold caches | rotating sets of every tensor the kernel touches, outputs included: `max(8, ceil(256 MiB / set) + 2)` sets, so every dispatch finds its data out of L2 and the 256 MiB MALL; no flush kernel | one set of inputs, a 256 MB zero-fill before every call; the output is allocated per call | rotating inputs, 512 MB in all (3 sets at a16w16 K=8192); the a8w8, a4w4 and attention outputs were allocated per call, so they did not rotate |
+| Dirty lines from setup | one 256 MiB read before timing writes them back | the zero-fill leaves 256 MB dirty before every call: the GEMM after it needs 4-6% more cycles | not handled |
+| Warm-up | 0.25 s of replays, then a 1 s window: past the start-up dip (~50 ms) with a margin; the GPU's clock and power have settled before the window | 25 ms and 100 ms, converted to call counts from a 5-call estimate that a one-time stall inflates: ~60 timed calls, 13-28 ms into the load, inside the start-up dip | 1 dispatch; the idle gaps keep the GPU below its power limit (~970 W of 1400 W, ~1980 MHz instead of ~1650 MHz back to back) |
+| Profiler | none in the timed run, and the result checks it | none | the timed run is the profiled run |
+| ATT (MFMA efficiency) | the new method's own timed run (graph replay, rotating sets) under `rocprofv3 --att`, tracing the dispatch in the middle of the window, at ~1.65 GHz like the rest of the window. ATT serializes that dispatch (a ~0.1 ms idle gap before it), so read its cycle counts, not its time | — | dispatch 15, 2.8 ms into the load, in the start-up power transient at 1.1-1.3 GHz, on one input set already in cache: memory stalls barely show (a16w16 v9 98.3% in-loop, against ~95% in the window); without `--rocprof` the TFLOPS came from the `do_bench` run inside the ATT-profiled process |
+| Clock and power | the window's per-XCD effective GFX clock, power, busy and power-limiter time from the firmware metrics table (MI300X and MI350/MI355X); TFLOPS also as a percentage of the peak at that clock | not recorded | not recorded |
+| Conditions | input fill, sets, GPU (PCI address, serial number), power cap, clock settings, warm-up and window, versions, and a pass/fail check per rule, in every result (`RESULT` JSON line, `--result-json`) | not recorded | not recorded |
+| Triton cache | each run compiles into a private cache, and so does `occ.sh` | the user's cache | `run_perf_table.py` and `occ.sh` deleted `~/.triton/cache` |
+| a16w16 v9 `llir+amdgcnas`, 4096x4096x8192 fp16, one MI355X, 3 runs each | **181.3 us, 1516 TFLOPS** (runs 181.1, 181.3, 181.4) | 196.5 us, 1399 TFLOPS: -7.7% (runs 192.1, 197.4, 196.5) | 185.5 us, 1482 TFLOPS: -2.3% (runs 185.5, 185.0, 186.1). With an earlier firmware and driver the same comparison read +3.5% |
+
+`--rotating-buffer-size` is replaced by the set rule (`--sets` overrides it, for experiments, as
+`--warmup-s` and `--window-s` override the warm-up and window); the intra-wave a8w8/a4w4
+`matmul()` and the attention wrapper take their output buffers. `bench.py --timeline` with
+[`scripts/run_timeline.py`](scripts/run_timeline.py) shows the raw data behind the mean: every
+dispatch's time over a 2 s run from an idle GPU, from `rocprofv3 --kernel-trace`, plotted against
+time. `scripts/calc_kernel_time.py`, which averaged every dispatch of a kernel trace, is removed:
+`graph_timer.trace_window_stats` averages the measurement window's dispatches, and
+`run_timeline.py` shows them all. `scripts/benchmark_prepared.py`, a dispatch driver for profilers
+through a pre-bound launcher, is removed too, with that launcher (`scripts/prepared_kernel.py`)
+and the attention `bench.py --prepared` option that also used it: every `bench.py --rocprof`
+issues the same back-to-back dispatches over the same sets.
+
+**The tables.** Every MI355X table in the kernel READMEs is re-measured with the new method, and
+the READMEs now carry only these numbers: one MI355X at its 1400 W power cap and default settings, the
+median of three runs taken interleaved (every configuration once per round), MFMA efficiency from
+ATT of the dispatch in the middle of the window. They were measured on Triton `gfx950-tutorial-v3.1`, which
+is now the pin for the MI355X kernels too, so one tag builds every kernel in the repository.
+`v3.1` is `v3.0` plus five commits (the MFMA scheduler on gfx942, the removal of the
+off-by-default `ScalarizePackedFOps` pass, refactors); the tuned `fmha_v4` loop takes the same
+cycles per iteration on both (4577 against 4591). The old tables were measured with the old
+published-tables path above (serialized `rocprofv3` timing, the mean of the last 100 of 1000
+dispatches) on `v3.0`, on one MI355X, with earlier firmware and driver versions and not
+necessarily on the same GPU, so **the last column is not the effect of the method alone**: on one GPU
+on one day, the old path reads a16w16 v9 2.3% below the new one (the last row of the table above).
+Headline rows, old -> new, TFLOPS and in-loop MFMA efficiency per SIMD (the full old tables are in
+the READMEs' git history):
+
+| kernel, shape | old (`v3.0`, serialized) | new (`v3.1`, graph replay) | TFLOPS |
+|---|---|---|---|
+| a16w16 v0 `base`, fp16 K=8192 | 542 | 542 | 0.0% |
+| a16w16 v4 `base` | 1056 | 1087 | +2.9% |
+| a16w16 v9 `base` | 1354 | 1276 | -5.8% |
+| a16w16 v9 `llir` | 1594 | 1500 | -5.9% |
+| a16w16 v9 `llir+amdgcnas` | 1600, 98.4% | 1515, 95.2% | -5.3% |
+| a16w16 v9 `llir+amdgcnas`, K=16384 | 1657 | 1522, 95.3% | -8.1% |
+| a16w16 v9 `llir+amdgcnas`, bf16 K=8192 | 1682, 97.1% | 1583, 95.9% | -5.9% |
+| a8w8 `llir+amdgcnas`, K=16384 | 3433, 99.7% | 3241, 95.3% | -5.6% |
+| a4w4 v1 `llir+amdgcnas`, K=32768 | 5810, 94.1% | 5596, 90.4% | -3.7% |
+| 8-wave a16w16, fp16 K=8192 | 1502, 99.8% | 1452, 98.6% | -3.3% |
+| 8-wave a16w16, bf16 K=8192 | 1547, 99.8% | 1534, 97.7% | -0.9% |
+| 8-wave a8w8, K=16384 | 3123, 99.9% | 3111, 97.0% | -0.4% |
+| 8-wave a4w4 v1, K=32768 | 5047, 81.3% | 5036, 80.7% | -0.2% |
+| 8-wave a4w4 v2, K=32768 | 5200, 98.9% | 4906, 98.1% | -5.6% |
+| `fmha_v4` tuned | 1285, 89.2% | 1288, 89.5% | +0.2% |
+| `fmha_v3` tuned | 1213, 81.0% | 1217, 81.0% | +0.3% |
+| `fmha_v4` stock | 1171, 68.7% | 1181, 68.7% | +0.9% |
+| `fmha_v3` stock | 1116, 64.7% | 1127, 64.7% | +0.9% |
+| ROCm/FlyDSL | 1304, 84.8% | 1278, 84.6% | -2.0% |
+
+- **Power and clock.** Back to back, every scheduled GEMM runs at the 1400 W power cap. The attention
+  kernels settle below it, at 1300-1340 W. The unscheduled a16w16 v0-v3 stay below it and run at the
+  top clock, ~2390 MHz. In the old path the idle gap before every dispatch kept the GPU below the cap
+  (a16w16 v9: ~970 W and ~1980 MHz, against 1400 W and ~1650 MHz back to back). The higher clock did
+  not make it faster: memory latency is fixed in nanoseconds, so v9 needs ~366k cycles per dispatch
+  there against ~299k back to back. Which of the two wins has changed with the firmware and driver (the
+  v9 row of the first table).
+- **The GEMMs' MFMA efficiency is lower**, by 0.6-4.4 points at the headline shapes and more at larger K
+  (a16w16 v8 at K=16384: 98.1% -> 85.1%), because the trace is now taken in the window at ~1.65 GHz, where
+  memory latency costs more cycles, instead of at dispatch 15 in the start-up dip. The attention
+  loop does not wait on memory, and its efficiency and cycles per iteration are unchanged.
+- **MXFP4** inputs are now `randn` quantized the OCP MX way instead of uniform random codes,
+  which accounts for part of the a4w4 change.
+- **Claims that changed with the data**, rewritten in the READMEs:
+  - 8-wave a4w4: v2 leads v1 only at K=8192 (+1.5%). At K=16384 v1 is ahead by 1.6%, and at K=32768 the
+    two are level: v1 leads by 1-3% in the 1 s window and v2 by 1.7% after 6 s of load. v2 issues its
+    MFMAs more densely and runs at 1376 MHz against v1's 1704 at the power cap. The 8-wave MXFP4 bar
+    of the GEMM summary is v1.
+  - 8-wave vs 4-wave: the 4-wave a8w8 now leads at every K (the 8-wave kernel was level with it at
+    K=32768), and the two a16w16 kernels are level at K=32768.
+  - a16w16 v6 `llir`: 53.5% MFMA efficiency, now below v5's 58.2% (was 89.9%, above v5's 80.4%). It was
+    already the slower of the two (1154 vs 1177 TFLOPS now, 1158 vs 1209 before).
+  - a16w16 v7 accumulator pins: the stock build is now 1% faster with them (1154 vs 1140; on
+    `v2.3` it was 3% slower), and under the scheduler they are worth +7.4% (1373 -> 1475).
+  - a16w16 v8 at K=16384 no longer holds its efficiency (v8 85.1%, v7 78.4%; was 98.1% and
+    97.3%), and is no faster than v7 there (1369 vs 1398 TFLOPS). v9's L2 locality recovers it
+    (1522 TFLOPS, 95.3%).
+  - a16w16 v9 over v8: +1.5 points of MFMA efficiency at nearly the same clock (the README
+    described a clock gain at unchanged efficiency).
+  - `fmha_v4` is now 0.8% ahead of FlyDSL (was 1.4% behind). The `SCALE_ON_Q` fold is worth +1.5% on
+    `fmha_v3` and +0.7% on `fmha_v4`, where it is about the size of the run-to-run spread.
+- **Run-to-run spread** is under 1.1% on almost every row. The exceptions are the large-K rows of
+  a16w16 (8-wave K=32768 5.1%, v8 K=16384 5.0%, v9 K=16384 2.8% and K=32768 1.7%) and the 4-wave
+  a8w8 at K=32768 (4.0%).
+
+---
+
 ## 2026-10-11 — `gfx950-tutorial-v3.1` for the MI300X (gfx942) kernels
 
 [`gfx950-tutorial-v3.1`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.1)
@@ -143,15 +252,24 @@ a16w16 FP16; a8w8 **3417**, a4w4 v1 **5815**, BF16 v9 **1694**, `fmha_v4` **1289
   loops of `inter_wave` a16w16 and a8w8 are instruction-for-instruction identical on the two pins;
   the a4w4 ones differ in register assignment only.
 - **Attention gains ~2% and 4 to 4.6 points of in-loop MFMA efficiency.** Tuned `fmha_v4`
-  1261 -> **1289** (84.7% -> 89.3%), tuned `fmha_v3` 1191 -> **1216** (76.9% -> 81.0%). The cause
+  1261 -> **1289** (84.7% -> 89.3%; 4836 cycles per iteration on `v2.2`), tuned `fmha_v3`
+  1191 -> **1216** (76.9% -> 81.0%; 5330 on `v2.2`); the stock rows move by less than 1%. Both
+  tuned kernels now sit about 10.5 points below their budget ceilings (100% and 91.4%), against
+  ~5.5 on `v2.0` and ~15 on `v2.1` and `v2.2`. The cause
   is [#11719](https://github.com/triton-lang/triton/pull/11719), a correctness fix to the membar
   filter that makes `ConvertWarpPipeline` close each memory stage with an LDS-synchronizing
-  barrier. One `s_waitcnt lgkmcnt(0)` per memory stage then replaces the 42 waits LLVM used to
-  spread between the MFMAs of the compute stages, and the loop goes from 594 to 556 instructions.
+  barrier: `s_waitcnt lgkmcnt(0)`, then `s_barrier`, where it used to place a plain `s_barrier`.
+  The filter is now direction-aware, so a `ds_read` followed by a direct-to-LDS refill of the
+  same buffer counts as a conflict. With a plain barrier LLVM waits for each `ds_read` result
+  where it is first used, inside the next compute stage: a staircase of `s_waitcnt lgkmcnt(14)`
+  … `lgkmcnt(0)` between the MFMAs. With the local barrier one wait at the end of each memory
+  stage covers them all. Per loop body, the LDS waits inside the compute stages go from 42 to 0,
+  those at the end of the memory stages from 0 to 4, and the instructions from 594 to 556.
   Confirmed by reverting that one change on the pin, which gives back the `v2.2` loop. The
-  trackers, FP fusion and the codegen LLVM were each ruled out
-  ([attention §9](kernels/attention/README.md#9-results)). The 8-wave GEMMs have the same barriers
-  and waits on both pins.
+  trackers, FP fusion and the codegen LLVM were each ruled out: the assembly is identical with
+  the trackers forced on and with FP fusion turned back on, and the efficiency follows the Triton
+  build when the two AMD codegen LLVMs are swapped (84.7% with `v2.2`'s Triton and either LLVM,
+  89.2% with `v2.3`'s). The 8-wave GEMMs have the same barriers and waits on both pins.
 - **Turning the trackers off regresses nothing against `v2.2`,** which already had them off for
   these kernels. Forcing them back on, stock `base` build, FP16 K=8192:
 
@@ -297,7 +415,7 @@ listed here with what was actually done to confirm each, because the three had b
 **1 — `amdgpu-use-amdgpu-trackers`.** `make_amdgcn()` appends it unconditionally for
 gfx942/gfx950; it is **absent from both `v1.1` and `v2.0`**. Under `llir` without `force-agpr`:
 a16w16 v6 spills 129 registers and collapses to **228 TFLOPS** (published 1166, no spills), a4w4 v0
-goes 40 -> **186** spills, a4w4 v1 goes 0 -> **12**. Not passing it (LLVM's default) restores each
+goes 40 -> **186** spills (~710 TFLOPS), a4w4 v1 goes 0 -> **12**. Not passing it (LLVM's default) restores each
 to at or above its published number. It costs the `base` config ~4%, so gate it rather than revert.
 `force-agpr` masks the whole problem, which is why the headline numbers never showed it.
 

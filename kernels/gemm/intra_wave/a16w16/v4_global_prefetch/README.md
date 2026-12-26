@@ -148,14 +148,14 @@ acc = gl.amd.cdna3.mfma(a, b, acc)
 
 | Version            | TFLOPS | VGPRs | MFMA Eff. |
 |--------------------|--------|-------|-----------|
-| v3_lds             |    746 |   420 |    42.27% |
-| v4_global_prefetch |   1056 |   434 |    57.59% |
+| v3_lds             |    776 |   420 |    32.15% |
+| v4_global_prefetch |   1087 |   434 |    49.05% |
 
-Software pipelining delivers a **37% performance improvement** (746 → 1056 TFLOPS) by overlapping global memory latency with compute.
+Software pipelining delivers a **40% performance improvement** (776 → 1087 TFLOPS) by overlapping global memory latency with compute.
 
 Performance is collected using:
 ```bash
-python scripts/run_perf_table.py --kernel a16w16 --versions 3 4 --configs base --K 8192 --dtype fp16 --rocprof
+python scripts/run_perf_table.py --kernel a16w16 --versions 3 4 --configs base --K 8192 --dtype fp16
 ```
 This command can be run from anywhere in the repository. See [run_perf_table.py](../../../../../scripts/README.md#run_perf_tablepy) for more details.
 
@@ -175,7 +175,7 @@ In v4 (bottom), the waiting period is gone. By prefetching the next iteration's 
 
 ### 4.2. Bottleneck Analysis
 
-Despite the improvement, MFMA efficiency is only 57%. Looking at the v4 trace above, MFMA executes only during the second half of the iteration.
+Despite the improvement, MFMA efficiency is only 49%. Looking at the v4 trace above, MFMA executes only during the second half of the iteration.
 
 At this point, latency hiding is working as expected:
 - `buffer_load` latency (**red rectangle**) is hidden by global prefetch — the data was requested in the previous iteration

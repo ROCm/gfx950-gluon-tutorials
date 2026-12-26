@@ -182,23 +182,23 @@ Storing `acc_left` overlaps with the final MFMA computing `acc_right`.
 
 Performance data is collected with:
 ```bash
-python scripts/run_perf_table.py --kernel a16w16 --versions 6 7 --configs base llir llir+amdgcnas --K 8192 --dtype fp16 --rocprof --allow-unreported
+python scripts/run_perf_table.py --kernel a16w16 --versions 6 7 --configs base llir llir+amdgcnas --K 8192 --dtype fp16 --allow-unreported
 ```
 This command can be run from anywhere in the repository. See [run_perf_table.py](../../../../../scripts/README.md#run_perf_tablepy) for details. For MFMA efficiency measurement methodology, see [MFMA Efficiency](../../../../../docs/mfma_efficiency.md).
 
 | Version                        | TFLOPS | VGPRs | Spills | MFMA Eff. |
 |--------------------------------|--------|-------|--------|-----------|
-| v6 + MFMA scheduler            |   1158 |   511 |      8 |    89.90% |
-| v7 (`base`)                    |   1223 |   512 |      8 |    66.33% |
-| v7 + MFMA scheduler            |   1549 |   512 |      8 |    97.17% |
-| v7 + MFMA scheduler + amdgcnas |   1574 |   512 |      8 |    97.93% |
+| v6 + MFMA scheduler            |   1154 |   511 |      8 |    53.53% |
+| v7 (`base`)                    |   1154 |   512 |      8 |    55.97% |
+| v7 + MFMA scheduler            |   1475 |   512 |      8 |    91.57% |
+| v7 + MFMA scheduler + amdgcnas |   1476 |   512 |      8 |    93.30% |
 
-v7 makes two changes, and the table shows their sum: under the MFMA scheduler it runs 34% ahead
-of v6 (1549 vs 1158). The first is the N-slicing above, which brings the register budget under
+v7 makes two changes, and the table shows their sum: under the MFMA scheduler it runs 28% ahead
+of v6 (1475 vs 1154). The first is the N-slicing above, which brings the register budget under
 the ceiling **by construction** instead of leaving it to the allocator (v6 spills 8 registers under
 `llir` on this pin, and 241 in its stock build). The second is pinning every MFMA accumulator to an
 AGPR (§4.3), which removes the copy traffic that slicing alone leaves in the loop (§4.2). Measured
-side by side, slicing alone takes the `llir` build to 1423 TFLOPS and the pins add the rest.
+side by side, slicing alone takes the `llir` build to 1373 TFLOPS and the pins add the rest.
 
 ### 4.2. The AGPR↔VGPR copy bottleneck
 
@@ -214,8 +214,8 @@ pins:
 
 | v7 without pins                | in-loop `v_accvgpr_*` copies | TFLOPS |
 |--------------------------------|------------------------------|--------|
-| `base`                         |                          280 |   1244 |
-| + MFMA scheduler               |                          116 |   1423 |
+| `base`                         |                          280 |   1140 |
+| + MFMA scheduler               |                          116 |   1373 |
 
 116 copies against 256 MFMAs are the dominant non-MFMA cost under the MFMA scheduler, and the next
 section removes them.
@@ -239,16 +239,16 @@ force-agpr in earlier versions of this tutorial.)
 
 With every accumulator already in an AGPR, each MFMA reads and writes it in place, so the
 allocator never needs an in-loop shuffle. The same v7 source with and without the pins, measured
-side by side (two rounds each):
+side by side (median of three runs each):
 
 | v7, FP16 K=8192                | without pins               | with pins (this kernel)   |
 |--------------------------------|----------------------------|---------------------------|
-| `base`                         | 1244 (280 copies, 6 spills) | 1207 (0 copies, 8 spills) |
-| + MFMA scheduler               | 1423 (116 copies)          | **1548** (0 copies)       |
+| `base`                         | 1140 (280 copies, 6 spills) | 1154 (0 copies, 8 spills) |
+| + MFMA scheduler               | 1373 (116 copies)          | **1475** (0 copies)       |
 
-Under the MFMA scheduler the pins are worth **+8.8%**: the loop keeps its interleave and loses all
-116 copies, and MFMA efficiency reaches 97.2%. The stock build gives up about 3%: without the
-scheduler the copies are not what limits it (the pinned stock loop still runs at only 66% MFMA
+Under the MFMA scheduler the pins are worth **+7.4%**: the loop keeps its interleave and loses all
+116 copies, and MFMA efficiency reaches 91.6%. The stock build gains only about 1%: without the
+scheduler the copies are not what limits it (the pinned stock loop still runs at only 56% MFMA
 efficiency).
 The pinned build spills 8 registers, all outside the main loop (no scratch access inside it).
 amdgcnas ([§4.4](#44-amdgcnas-assembly-processor)) runs on top of the pinned build only: it
@@ -270,7 +270,7 @@ Enable it on top of the MFMA scheduler by setting the environment variable:
 TRITON_AMDGCNAS_PLUGIN=1
 ```
 
-The peephole packs the scattered SALU regions at iteration boundaries. With the full stack (MFMA scheduler + amdgcnas), v7 reaches **97.9% MFMA efficiency** — near the theoretical maximum.
+The peephole packs the scattered SALU regions at iteration boundaries. With the full stack (MFMA scheduler + amdgcnas), v7 reaches **93.3% MFMA efficiency**.
 
 The trace below shows tightly packed MFMA instructions with minimal gaps between iterations:
 
@@ -278,4 +278,4 @@ The trace below shows tightly packed MFMA instructions with minimal gaps between
 
 ## 5. What Comes Next
 
-With ~98% MFMA efficiency, the hot loop of this design is effectively tight. In [`v8_sliceMN`](../v8_sliceMN/README.md), we push slicing further by also splitting A along M — reducing peak register pressure and resolving buffer-load throughput stalls at large K. Then [`v9_beyond_hotloop`](../v9_beyond_hotloop/README.md) shifts focus outside the loop, to L2 cache locality via XCD-aware PID remapping.
+With ~93% MFMA efficiency, little is left inside the hot loop of this design. In [`v8_sliceMN`](../v8_sliceMN/README.md), we push slicing further by also splitting A along M — reducing peak register pressure and spreading the buffer loads more evenly through the loop. Then [`v9_beyond_hotloop`](../v9_beyond_hotloop/README.md) shifts focus outside the loop, to L2 cache locality via XCD-aware PID remapping.

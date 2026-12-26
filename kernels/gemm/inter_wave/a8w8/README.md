@@ -44,37 +44,41 @@ The loop is unrolled 2× → **8 mfma regions + 8 mem regions**, each wrapped in
 `warp_pipeline_stage` with `cdna4_async.wait_group(5)` placed **before** the mfma region.
 Because the four LDS allocations are separate, the membar disambiguates the load-read (LR)
 from the async-copy write (AC) by allocation — the loads stay plain (non-relaxed) and carry
-no extra `s_barrier`. The **hot loop is spill-free** (~99.7% MFMA); the store-side
+no extra `s_barrier`. The **hot loop is spill-free** (~97% MFMA); the store-side
 pointer-walk + de-interleaved epilogue keep the four live `[128×128]` accumulators inside
 the 256-VGPR budget, leaving only 8 residual spills in the `convert_layout` + store
 epilogue (which carries no MFMA).
 
 ## 2. Performance
 
-MI355X, gfx950, 4096×4096, BF8, rocprof cold-rotating (last-100 average of 1000 dispatches;
-`--rotating-buffer-size 2048` for K ≥ 16384), Triton `gfx950-tutorial-v3.0`, on a well-performing MI355X. The 8-wave kernel
-(`scripts/collect_perf.py`, **no-AGPR**) vs the 4-wave `intra_wave/a8w8` reference
-(`scripts/run_perf_table.py --configs llir+amdgcnas --rocprof`):
+MI355X, gfx950, 4096×4096, BF8, Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back
+dispatches over rotating cold input sets, a 0.25 s warm-up then a 1 s window
+([`docs/benchmarking.md`](../../../../docs/benchmarking.md)), the median of three runs at the
+1400 W power cap; MFMA efficiency from an ATT trace of the dispatch in the middle of the window.
+The 8-wave kernel (`scripts/collect_perf.py`, **no-AGPR**) vs the 4-wave `intra_wave/a8w8`
+reference (`scripts/run_perf_table.py --configs llir+amdgcnas`):
 
 | K | 8-wave TFLOPS | 8-wave MFMA eff | 4-wave TFLOPS | 4-wave MFMA eff |
 |---|---|---|---|---|
-| 8192  | 2911 | 99.70% | **3192** | 99.73% |
-| 16384 | 3123 | 99.84% | **3433** | 99.72% |
-| 32768 | **3119** | 99.34% | 3116 | 98.46% |
+| 8192  | 2910 | 98.02% | **3068** | 96.72% |
+| 16384 | 3111 | 97.04% | **3241** | 95.27% |
+| 32768 | 3046 | 86.26% | **3104** | 89.49% |
 
-The 4-wave kernel leads at K ≤ 16384 (+10.7% and +9.1%); at K=32768 the 8-wave kernel is ahead by 2.7%.
+The 4-wave kernel leads at every K: +5.4% at K=8192, +4.2% at 16384 and +1.9% at 32768. The
+4-wave K=32768 row varies by 4% from run to run, so that last lead is within its spread; every other
+row varies by under 0.5%.
 
 ## 3. Running
 
 ```bash
-# correctness + do_bench TFLOPS (from this kernel dir)
+# correctness + TFLOPS, docs/benchmarking.md protocol (from this kernel dir)
 python bench.py --K 8192
 
-# rocprof cold-rotating TFLOPS + MFMA efficiency (ATT) + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a8w8 --K 8192
 
 # large K needs a bigger rotating buffer to stay cold
-python scripts/collect_perf.py --kernel a8w8 --K 32768 --rotating-buffer-size 2048
+python scripts/collect_perf.py --kernel a8w8 --K 32768
 ```
 
 Inputs are BF8 (`float8_e5m2`); the output is fp16. Drop `--K` to sweep all sizes. Clear
@@ -86,7 +90,7 @@ Inputs are BF8 (`float8_e5m2`); the output is fp16. Drop `--K` to sweep all size
   `matmul_kernel_only` / `matmul` (launch wrappers), `MIN_K`, `KERNEL_NAME`.
 - `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle) is imported from the shared
   [`kernels/gemm/utils/common.py`](../../utils/common.py).
-- `bench.py` — correctness (vs dequantized `torch.matmul`) + do_bench TFLOPS + `--rocprof`
+- `bench.py` — correctness (vs dequantized `torch.matmul`) + TFLOPS (graph-replay protocol) + `--rocprof`
   rotating-tensor mode.
 - Perf is collected with the shared [`scripts/collect_perf.py`](../../../../scripts/collect_perf.py)
   (`--kernel a8w8`).

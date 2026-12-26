@@ -79,17 +79,18 @@ SCORES = {
     "intra_wave/a16w16/v8_sliceMN": [5, 5, 5, 5, 5, 1],  # M+N slice: loop optimal
     "intra_wave/a16w16/v9_beyond_hotloop": [5, 5, 5, 5, 5, 5],  # XCD-aware PID remap: L2 locality
     # intra_wave a8w8 / a4w4 — the mature 4-wave design at BF8 / MXFP4
-    "intra_wave/a8w8": [5, 5, 5, 5, 5, 5],  # a16w16 v8+v9 design at BF8 (~99.5% MFMA)
+    "intra_wave/a8w8": [5, 5, 5, 5, 5, 5],  # a16w16 v8+v9 design at BF8 (~95% MFMA)
     "intra_wave/a4w4/v0_sliceN": [4, 5, 3, 4.5, 4, 5],  # +scale pipeline via LDS round-trip
-    "intra_wave/a4w4/v1_sliceMN": [5, 5, 5, 5, 4.5, 5],  # M+N slice + direct-to-LDS scales (~94%)
+    "intra_wave/a4w4/v1_sliceMN": [5, 5, 5, 5, 4.5, 5],  # M+N slice + direct-to-LDS scales (~90%)
     # inter_wave — the 8-wave warp-pipeline route
-    "inter_wave/a16w16": [5, 5, 5, 5, 5, 5],  # ping-pong, ~99.8% loop MFMA
-    "inter_wave/a8w8": [5, 5, 5, 5, 5, 5],  # ping-pong BF8, ~99.7%
+    "inter_wave/a16w16": [5, 5, 5, 5, 5, 5],  # ping-pong, ~99% loop MFMA
+    "inter_wave/a8w8": [5, 5, 5, 5, 5, 5],  # ping-pong BF8, ~97%
     # a4w4 8-wave series carries the 7th "Freq" axis (clock frequency):
-    "inter_wave/a4w4/v0_sliceMN": [2, 4, 3, 4, 3, 5, 5],  # byte-shuffle (~57%); full clock
+    "inter_wave/a4w4/v0_sliceMN": [2, 4, 3, 4, 3, 5, 5],  # byte-shuffle (~55%); full clock
     "inter_wave/a4w4/v1_combineBsc": [5, 5, 3, 4.5, 4, 5, 5],  # combined B-scale (~80%)
     # v2: 32x32x64 lifts scheduling/occupancy (~98%) but the wider MFMA throttles
-    # the clock, so freq drops and end-to-end TFLOPS lands only ~2% above v1. Bank
+    # the clock, so freq drops and end-to-end TFLOPS lands within ~3% of v1 (2.6% below
+    # it at K=32768). Bank
     # conflict matches v1 (4.5) — the MXFP4 scale-read conflict is inherent to both.
     "inter_wave/a4w4/v2_mfma32x32x64": [5, 5, 5, 4.5, 5, 5, 3],  # +sched, throttled clock
 }

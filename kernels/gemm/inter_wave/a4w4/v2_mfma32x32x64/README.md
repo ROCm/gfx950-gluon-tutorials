@@ -49,17 +49,24 @@ tile reads and keep the MFMA fed.
 
 | kernel | TFLOPS | MFMA eff |
 |---|---|---|
-| v1 | 5047 | 81.3% |
-| v2 | **5200** | **98.9%** |
+| v1 | **5036** | 80.7% |
+| v2 | 4906 | **98.1%** |
 
-MI355X, gfx950, MXFP4, K=32768, Triton `gfx950-tutorial-v3.0`, rocprof cold-rotating.
+MI355X, gfx950, MXFP4, K=32768, Triton `gfx950-tutorial-v3.1`: graph replay of
+back-to-back dispatches over rotating cold input sets (`randn` quantized to MXFP4), a 0.25 s
+warm-up then a 1 s window
+([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), the median of three runs at the
+1400 W power cap; per-SIMD loop MFMA efficiency from an ATT trace of the dispatch in the middle of
+the window.
 
-The conflict-free layout removes the ds stall → **~99% MFMA efficiency** (the matrix core is nearly
-saturated *in cycles*), and v2 runs the loop in far fewer cycles than v1. v2 leads on wall-clock at
-every K: **+5.4%** at K=8192 (4463 vs 4343), +3.8% at K=16384 and **+1.7%** at K=32768 (5200 vs
-5047). The lead is smaller than the cycle win because the bigger 32×32×64 MFMAs are power-hungrier and
-the GPU **frequency-throttles** harder; on a slower MI355X (measured on the v2.2 pin) the throttling took
-the whole win back at K ≥ 16384 and v1 was ahead. v2 is the only spill-free version of the three.
+The conflict-free layout removes the ds stall → **95–98% MFMA efficiency** (the matrix core is nearly
+saturated *in cycles*), and v2 runs the loop in far fewer cycles than v1. On wall-clock v2 leads v1
+by **+1.5%** at K=8192 (4281 vs 4217), and trails it by 1.6% at K=16384 (4654 vs 4728). At
+K=32768 the two are **level**: v1 is 2.6% ahead in the table (1.2% when repeated), and v2 1.7% ahead
+after 6 s of load. The lead is much smaller than the cycle win, and gone from
+K=16384 on, because the bigger 32×32×64 MFMAs are power-hungrier and at the 1400 W cap the GPU
+**frequency-throttles** harder: v2 runs at 1553 MHz in the window against v1's 1846 MHz at K=8192,
+and at 1376 against 1704 MHz at K=32768. v2 is the only spill-free version of the three.
 
 This is
 the [MFMA-efficiency caveat](../../../../../docs/mfma_efficiency.md) in the extreme: MFMA efficiency is
@@ -72,14 +79,15 @@ The single-dispatch ATT trace (K=16384) shows the near-solid MFMA the wider co-i
 
 ## Conclusion
 
-32×32×64 + a conflict-free, width-matched layout is a genuine **cycle-efficiency** result — ~99% MFMA
+32×32×64 + a conflict-free, width-matched layout is a genuine **cycle-efficiency** result — 95–98% MFMA
 efficiency, and the only spill-free version of the three. On wall-clock the clock throttling takes back
-part of it, so v2 leads v1 by 3–7% on this GPU rather than by the ~18% its efficiency gain would suggest.
+all of it: v2 leads v1 by only 1.5% at K=8192 and not at all at K ≥ 16384, rather than by the ~20% its
+efficiency gain would suggest.
 
 ```bash
-# correctness + do_bench TFLOPS (from this v2_mfma32x32x64 dir)
+# correctness + TFLOPS, docs/benchmarking.md protocol (from this v2_mfma32x32x64 dir)
 python ../bench.py --version 2 --K 8192
 
-# rocprof cold-rotating TFLOPS + MFMA eff + VGPR/spill (from the repo root)
+# TFLOPS + MFMA efficiency (ATT, mid-window of the timed run) + VGPR/spill (from the repo root)
 python scripts/collect_perf.py --kernel a4w4 --version 2 --K 8192
 ```
