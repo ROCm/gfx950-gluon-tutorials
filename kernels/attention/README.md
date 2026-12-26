@@ -588,7 +588,7 @@ through:
 | demand exceeds capacity in a region | no ordering can win; the work itself has to shrink or move to another region | [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) |
 | demand fits, but measured efficiency sits far under the ceiling and windows are visibly empty | the ops are not where you put them — a pass moved them, or the request you made was unsatisfiable | [§6](#6-making-the-compiler-co-operate) |
 | a stage's tail is vector work while the matrix pipe is idle | the interleave was requested but never constructed | [§6](#6-making-the-compiler-co-operate) — declare it, don't pin it |
-| efficiency is at its ceiling but throughput is flat or worse | you bought cycles and paid for them in clock: a denser MFMA stream draws more current and power, and once the board is at a limit the firmware lowers the clock to stay within it | not a scheduling problem — see the note below |
+| efficiency is at its ceiling but throughput is flat or worse | you bought cycles and paid for them in clock: a denser MFMA stream draws more power per cycle, and the firmware lowers the clock to make up for it | not a scheduling problem — see the note below |
 | a small delay at a stage head changes things sharply and non-monotonically | a phase relationship between two waves, not a quantity | [§7](#7-advanced-the-lds-burst-and-the-head-of-a-dot-cluster) — sweep it, bisection will mislead you |
 | two regions that should be identical report different op counts to the scheduler | something is being counted that never gets emitted (source modifiers like `fneg`, folded `max3`) | [§6](#6-making-the-compiler-co-operate) |
 | in-loop numbers are good but whole-dispatch throughput is not | prologue and drain are not amortizing — short loops, or too many pipeline stages | [§9](#9-results) |
@@ -647,9 +647,9 @@ clusters enough that part of the softmax has to be moved between them by hand ([
 tuned one: **+8.0%** of throughput on `fmha_v3` and **+9.0%** on `fmha_v4`, and in efficiency terms
 **+16.3** and **+20.8 points**. It is the larger of the two effects, and everything in [§5](#5-fmha_v3--fmha_v4-getting-under-the-budget) and
 [§6](#6-making-the-compiler-co-operate) lives in that gap. Throughput moves much less than efficiency
-mostly because the denser MFMA stream draws more current. These kernels are **current-bound**: they
-draw 1300–1340 W, below the 1400 W power cap, and the sustained-current limit of the rails that feed
-the XCDs holds the clock ([`docs/benchmarking.md`](../../docs/benchmarking.md)). The tuned builds run at
+mostly because the denser MFMA stream draws more power per cycle, and the firmware lowers the clock to
+make up for it: these kernels settle at 1300–1340 W, just below the 1400 W power cap
+([`docs/benchmarking.md`](../../docs/benchmarking.md)). The tuned builds run at
 about 1520 MHz (`fmha_v4`) and 1560 MHz (`fmha_v3`), the stock ones at about 1770 MHz — the
 "bought cycles, paid in clock" row of [§8.2](#82-diagnosing-a-kernel-budget-it-measure-it-route-the-gap).
 **Its price** is that the interleave has to be *declared* rather than left

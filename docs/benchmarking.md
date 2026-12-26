@@ -1,12 +1,11 @@
 # Benchmarking the tutorial's kernels
 
-Under sustained load the GEMM and attention kernels of this tutorial run at one of the board's
-limits, and the power-management firmware lowers the GFX clock to stay within it. Which limit
-that is depends on the kernel. On MI355X:
+Under sustained load, the power-management firmware holds the GFX clock of this tutorial's scheduled
+GEMM and attention kernels well below its maximum. On MI355X:
 
 * The scheduled GEMMs are **power-bound**: the socket sits at its 1400 W power cap.
-* The attention kernels are **current-bound**: the socket stays below the cap, at 1300-1340 W, and what
-  holds the clock is the sustained-current limit of the supply rails that feed the XCDs.
+* The attention kernels settle below the cap, at 1300-1340 W, with the power limiter active only part
+  of the time (§3).
 
 How fast a kernel runs therefore depends on how it is measured: the gaps between dispatches, the
 cache state, the time since the load started, the input data and anything else running alongside
@@ -50,7 +49,7 @@ mode, §2 rule 6) and `--timeline` (timeline mode, §4).
 | 3 | No dirty lines left from setup | One 256 MiB read just before timing | The write-back of what initializing the buffers left in the cache, charged to the first timed dispatches | (always done) |
 | 4 | Past the start-up transient | Replays run for a 0.25 s warm-up, then for a 1 s measurement window | The start-up dip and what follows it in the first 0.25 s (§4). A kernel seldom runs back to back for more than a second in a real workload, so the board's slow warming over minutes is not part of the number | `warm-up before the window`; `drift_pct` |
 | 5 | One event pair around the measured region | Time per dispatch = window time / dispatches in the window (a mean). A few more events split the window into ~0.1 s segments, only to report spread and drift | Events around every dispatch, each a command the GPU executes, that add GPU time and gaps | `segment_us` |
-| 6 | Nothing else in the timed run | No profiler, no `AMD_SERIALIZE_KERNEL`, no locked clock or lowered power cap. Profilers run separately (`--rocprof`), on dispatches past a warm-up | A profiler or serialization changes the gaps; a locked clock measures cycles, not the time at the board's limit | `no profiler attached`, `no serialization`, `clock and power not locked` |
+| 6 | Nothing else in the timed run | No profiler, no `AMD_SERIALIZE_KERNEL`, no locked clock or lowered power cap. Profilers run separately (`--rocprof`), on dispatches past a warm-up | A profiler or serialization changes the gaps; a locked clock measures cycles, not the time at the clock the firmware sets under load | `no profiler attached`, `no serialization`, `clock and power not locked` |
 | 7 | The clock it ran at | Per-XCD effective GFX clock, power, busy and power-limiter time over the window, from the firmware metrics table (§3). TFLOPS is also given as a percentage of the peak **at that clock** (formula below the table) | A roofline at the boost clock: these kernels run 26-43% below it | `clock measured` |
 | 8 | The conditions | Every result records the input fill, the set count and size, the GPU (PCI address, serial number), its power cap and clock settings, the warm-up and window, and the software versions | Numbers that cannot be compared, e.g. across GPUs of the same model, which can differ by 10% or more | (recorded) |
 
@@ -83,8 +82,7 @@ Two more choices follow the same reasoning:
 ## 3. Reading the clock from the firmware metrics table
 
 The power-management firmware (PMFW) keeps a metrics table that the amdgpu driver exposes, without
-root, as `/sys/bus/pci/devices/<bdf>/pm_metrics`. Every field and unit follows from the
-open-source Linux driver:
+root, as `/sys/bus/pci/devices/<bdf>/pm_metrics`. The open-source Linux driver defines every field:
 
 * The file is `struct amdgpu_pm_metrics`: a 16-byte `struct amdgpu_pmmetrics_header`
   (`structure_size`, `pad`, `mp1_ip_discovery_version`, `pmfw_version`, `pmmetrics_version`)
@@ -99,17 +97,20 @@ open-source Linux driver:
   [`smu_v13_0_6_pmfw.h`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v13_0_6_pmfw.h)
   (the firmware only appends fields, so its offsets hold from version 0xF to 0x11; MI300A with
   firmware up to 0x4556900 publishes `MetricsTableV1_t` instead). The kernel only decides whether
-  the file exists and how long it is: the driver copies as many bytes as the largest table it
-  knows for that MP1.
-* The units are those
+  the file exists and how long it is: the driver copies as many bytes as the largest of the tables
+  it knows, so the file can be longer than the GPU's own table.
+* Energy is in 2^-16 J and the busy accumulator in Q10 (x 1024), as
   [`smu_v13_0_12_ppt.c`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0_12_ppt.c)
-  uses when it converts the table: energy in 2^-16 J, `Timestamp` in 10 ns, busy and clock
-  accumulators in Q10 (x 1024). The driver reads a fresh table from the firmware on every read of
-  the file (about 70 us).
+  converts them. `Timestamp` is in 10 ns (`firmware_timestamp` in `kgd_pp_interface.h`). The driver
+  converts the current clock, `GfxclkFrequency`, from Q10 but does not use the clock accumulator; that
+  it is in Q10 too is confirmed by the comparison with the clock counters below.
+* The driver reads a fresh table from the firmware on every read of the file (we measured about 70 us).
+* AMD SMI's [`amdsmi.h`](https://github.com/ROCm/amdsmi/blob/amd-mainline/include/amd_smi/amdsmi.h)
+  describes what the fields mean, in `amdsmi_hsmp_metrics_table_t`, whose fields have the same names.
 
-The firmware updates the table once per millisecond. `AccumulationCounter` counts those ticks,
-and the `...Acc` fields are running totals that it adds to on every tick, so two reads give exact
-averages over the time between them. `graph_timer.PmMetrics` reads the table when the window's
+`AccumulationCounter` counts the firmware's updates of the table (ticks), one per millisecond by our
+measurement. The `...Acc` fields are running totals that the firmware adds to on every tick,
+so two reads give exact averages over the time between them. `graph_timer.PmMetrics` reads the table when the window's
 first replay starts and when its last replay ends:
 
 | Field | MI350/MI355X offset (0x14, 0x15) | MI300X offset (0xF-0x11) | Window average |
@@ -136,16 +137,16 @@ int main(void) {
 `GfxclkFrequencyAcc` is the **effective** clock, the one the kernel's cycles run at: on MI355X it
 matched each XCD's `GRBM_COUNT` counter rate (read with rocprofiler-sdk device counting) to
 0.1 MHz, under load and at idle. On MI300X it matched the rate of the GFX clock against the
-100 MHz realtime clock that an ATT trace records (`realtime.json`) to 0.2% under load. It is not the power limiter's target
-(`GfxclkFrequencyLimit`): under load the effective clock sat 3-24% below it. The "current" fields of the same
-table (`SocketPower`, `GfxclkFrequency`), which `amd-smi` reports, are filtered with a ~100 ms
-time constant and read at one instant; the accumulators need no filtering.
+100 MHz realtime clock that an ATT trace records (`realtime.json`) to 0.2% under load. It is not
+`GfxclkFrequencyLimit`, the lowest clock limit that the firmware's controllers set: under load the
+effective clock sat 3-24% below it. The "current" fields of the same table (`SocketPower`,
+`GfxclkFrequency`), which `amd-smi` reports, follow a change in load with a time constant that we
+measured at ~100 ms, so they do not give a window's average; the accumulators do.
 
-`PptResidencyAcc` counts the ticks in which the power limiter was active, which is not the same as
-the ticks in which it set the clock: several limiters run at once, and the lowest one wins. Read it
-together with the power. A power-bound kernel shows 100% at the cap (a16w16 v9: 1400 W). The
-attention kernels show 30-70% at 1300-1340 W, because a current limit holds their clock and the
-power limiter only trims now and then. The table has no residency field for the current limits.
+`PptResidencyAcc` counts the ticks in which the power limiter (PPT) was active. Read it together with
+the power. A power-bound kernel shows 100% at the cap (a16w16 v9: 1400 W). The attention kernels show
+about 30-40% (tuned builds) and 70% (stock builds) at 1300-1340 W, below the cap; the table does not
+show what else holds their clock.
 
 ## 4. The states a kernel goes through under load
 
@@ -172,9 +173,9 @@ states hold far more dots: 5 in state 1, ~200 in state 3, ~5,500 in the window.
 
 | # | After the first dispatch | What happens (a16w16 v9, 4096x4096x8192 fp16) | Kernel time (settled level: 180.6 us) |
 |---|---|---|---|
-| 1 | 0 to ~1 ms | idle point: the power controller's clock limit is still the idle 2.4 GHz | 186-190 us, ~4% above the settled level |
-| 2 | ~1 to ~10 ms | the dip: the controller cuts the clock limit to ~1.45 GHz, the clock falls to ~1.2 GHz and the power to ~900 W, well below the cap | up to 37% slower (248 us at ~4 ms; 37-47% in three runs) |
-| 3 | 10 to 50 ms | recovery: the controller raises the limit again, and the clock rises to ~1.6 GHz and the power to the cap | from ~9% slower at 10-20 ms to 1-2% at 30-50 ms |
+| 1 | 0 to ~1 ms | idle point: the firmware's clock limit is still the idle 2.4 GHz | 186-190 us, ~4% above the settled level |
+| 2 | ~1 to ~10 ms | the dip: the firmware cuts the clock limit to ~1.45 GHz, the clock falls to ~1.2 GHz and the power to ~900 W, well below the cap | up to 37% slower (248 us at ~4 ms; 37-47% in three runs) |
+| 3 | 10 to 50 ms | recovery: the firmware raises the limit again, and the clock rises to ~1.6 GHz and the power to the cap | from ~9% slower at 10-20 ms to 1-2% at 30-50 ms |
 | 4 | 50 to 250 ms | nearly settled: from 0.1 s on, every headline kernel is within ~1% of its level in the window, except the inter-wave a4w4 v2 GEMM (1-2% slower) | v9 0.5-1.4% slower at 50-100 ms, then within 1%; **not measured: the warm-up** |
 | 5 | 0.25 to 1.25 s | settled: power at the cap | **the measurement window**: within 0.6% of the level at 1.5-2 s for the published headline kernels, except the inter-wave a4w4 v2 GEMM (1.1%) |
 | 6 | 1.25 to 2 s | the rest of the timeline run | the settled level (dashed line): the median of the run's last 0.5 s |

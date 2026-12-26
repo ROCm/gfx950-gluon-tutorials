@@ -20,7 +20,7 @@ kernels before (the rules and why: [`docs/benchmarking.md`](docs/benchmarking.md
 | What is timed | one CUDA event pair around all the replays of the window: window time / dispatches (a mean); ~0.1 s segments give the spread and drift | an event pair around each call, which also holds the ~5.6 us from the clearing kernel to the GEMM; median of the calls | each dispatch's kernel-trace duration; mean of the last 100 of 1000 |
 | Cold caches | rotating sets of every tensor the kernel touches, outputs included: `max(8, ceil(256 MiB / set) + 2)` sets, so every dispatch finds its data out of L2 and the 256 MiB MALL; no flush kernel | one set of inputs, a 256 MB zero-fill before every call; the output is allocated per call | rotating inputs, 512 MB in all (3 sets at a16w16 K=8192); the a8w8, a4w4 and attention outputs were allocated per call, so they did not rotate |
 | Dirty lines from setup | one 256 MiB read before timing writes them back | the zero-fill leaves 256 MB dirty before every call: the GEMM after it needs 4-6% more cycles | not handled |
-| Warm-up | 0.25 s of replays, then a 1 s window: past the start-up dip (~50 ms) with a margin; the GPU is at its power or current limit through the window | 25 ms and 100 ms, converted to call counts from a 5-call estimate that a one-time stall inflates: ~60 timed calls, 13-28 ms into the load, inside the start-up dip | 1 dispatch; the idle gaps keep the GPU below its power limit (~970 W of 1400 W, ~1980 MHz instead of ~1650 MHz back to back) |
+| Warm-up | 0.25 s of replays, then a 1 s window: past the start-up dip (~50 ms) with a margin; the GPU's clock and power have settled before the window | 25 ms and 100 ms, converted to call counts from a 5-call estimate that a one-time stall inflates: ~60 timed calls, 13-28 ms into the load, inside the start-up dip | 1 dispatch; the idle gaps keep the GPU below its power limit (~970 W of 1400 W, ~1980 MHz instead of ~1650 MHz back to back) |
 | Profiler | none in the timed run, and the result checks it | none | the timed run is the profiled run |
 | ATT (MFMA efficiency) | the new method's own timed run (graph replay, rotating sets) under `rocprofv3 --att`, tracing the dispatch in the middle of the window, at ~1.65 GHz like the rest of the window. ATT serializes that dispatch (a ~0.1 ms idle gap before it), so read its cycle counts, not its time | — | dispatch 15, 2.8 ms into the load, in the start-up power transient at 1.1-1.3 GHz, on one input set already in cache: memory stalls barely show (a16w16 v9 98.3% in-loop, against ~95% in the window); without `--rocprof` the TFLOPS came from the `do_bench` run inside the ATT-profiled process |
 | Clock and power | the window's per-XCD effective GFX clock, power, busy and power-limiter time from the firmware metrics table (MI300X and MI350/MI355X); TFLOPS also as a percentage of the peak at that clock | not recorded | not recorded |
@@ -77,10 +77,9 @@ the READMEs' git history):
 | `fmha_v3` stock | 1116, 64.7% | 1127, 64.7% | +0.9% |
 | ROCm/FlyDSL | 1304, 84.8% | 1278, 84.6% | -2.0% |
 
-- **Which limit a kernel runs at.** Back to back, every scheduled GEMM runs at the 1400 W power cap.
-  The attention kernels, FlyDSL's included, run at the sustained-current limit of the XCDs' supply
-  rails instead, at 1300-1340 W. The unscheduled a16w16 v0-v3 reach neither limit and run at the top
-  clock, ~2390 MHz. In the old path the idle gap before every dispatch kept the GPU below its limits
+- **Power and clock.** Back to back, every scheduled GEMM runs at the 1400 W power cap. The attention
+  kernels settle below it, at 1300-1340 W. The unscheduled a16w16 v0-v3 stay below it and run at the
+  top clock, ~2390 MHz. In the old path the idle gap before every dispatch kept the GPU below the cap
   (a16w16 v9: ~970 W and ~1980 MHz, against 1400 W and ~1650 MHz back to back). The higher clock did
   not make it faster: memory latency is fixed in nanoseconds, so v9 needs ~366k cycles per dispatch
   there against ~299k back to back. Which of the two wins depends on the firmware (the v9 row of the

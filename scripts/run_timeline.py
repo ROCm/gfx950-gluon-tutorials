@@ -147,7 +147,7 @@ def write_pm(path: str, ticks: dict, first_ns: int) -> None:
 # MI355X (PMFW 4.86.11.2) with a16w16 v9 at K = 1024, 2048 and 8192 against the kernel trace: a
 # table's energy and busy time cover the tick that ended about 0.5 ms before the table appeared,
 # its clock accumulator the tick before that (about 1 ms), and its clock limit is the one the
-# power controller set for the next tick. ``run`` estimates the first two for every run
+# firmware set for the next tick. ``run`` estimates the first two for every run
 # (``estimate_alignment``) and falls back to these values; the plot moves each quantity by its
 # delay. The CSV keeps the tables where they were published.
 PM_DELAY_MS = 0.5  # energy (power), busy time, power-limiter residency
@@ -361,7 +361,7 @@ def plot(csv_paths, out, *, absolute=False, labels=None, title=None, until=None)
 
     ``until`` (seconds) shows only the start of each run; the relative level still comes from the
     end of the whole run. A single run with a ``_pm.csv`` also gets the firmware's 1 ms GFX clock
-    (each XCD's range, and the power controller's clock limit) and power under it.
+    (each XCD's range, and the firmware's clock limit) and power under it.
     """
     import matplotlib
 
@@ -510,7 +510,7 @@ def _plot_pm(axs, pm, log, scale, span_ms, meta, csv_path) -> None:
             baseline=None,
             color=COLORS[1],
             lw=1.2,
-            label="power controller's clock limit",
+            label="firmware's clock limit",
         )
     ax_clk.set_ylabel("GFX clock, MHz\n(firmware, 1 ms)")
 

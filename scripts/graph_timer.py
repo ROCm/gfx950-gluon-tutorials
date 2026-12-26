@@ -367,8 +367,8 @@ def run_environment() -> dict:
 class PmMetrics:
     """Window averages from the power-management firmware's metrics table (MI300X, MI350/MI355X).
 
-    ``/sys/bus/pci/devices/<bdf>/pm_metrics`` is readable without root. Every field follows from
-    the open-source Linux amdgpu driver:
+    ``/sys/bus/pci/devices/<bdf>/pm_metrics`` is readable without root. The open-source Linux
+    amdgpu driver defines every field:
 
     * the file is ``struct amdgpu_pm_metrics``: a 16-byte ``struct amdgpu_pmmetrics_header``
       (structure_size, pad, mp1_ip_discovery_version, pmfw_version, pmmetrics_version), then the
@@ -383,16 +383,17 @@ class PmMetrics:
       ``offsetof(<table>, field)`` against the header to check another version. MI300A shares
       MP1 13.0.6, but with firmware up to 0x4556900 it publishes ``MetricsTableV1_t``
       (smu_v13_0_6_get_metrics_version), which is not decoded;
-    * units as smu_v13_0_12_ppt.c converts them, the same on both: energy in 2^-16 J, Timestamp in
-      10 ns, clock and busy accumulators in Q10 (x 1024).
+    * units, the same on both: energy in 2^-16 J and the busy accumulator in Q10 (x 1024), as
+      smu_v13_0_12_ppt.c converts them; Timestamp in 10 ns (kgd_pp_interface.h); the clock
+      accumulator in Q10 (x 1024), confirmed by the counter comparison below.
 
-    The firmware updates the table once per millisecond ("tick", counted by AccumulationCounter)
-    and adds each XCD's GFX clock and the socket's busy percentage to running totals, so two reads
-    give exact averages over the time between them. The clock is the effective clock, the one the
-    kernel's cycles run at (on MI355X it matches each XCD's GRBM_COUNT counter rate to 0.1 MHz; on
-    MI300X, the rate of the GFX clock against the 100 MHz realtime clock in an ATT trace to 0.2%),
-    not the power limiter's target. The driver re-reads the table on every read of the file
-    (about 70 us).
+    The firmware updates the table once per millisecond, as measured ("tick", counted by
+    AccumulationCounter), and adds each XCD's GFX clock and the socket's busy percentage to
+    running totals, so two reads give exact averages over the time between them. The clock is the
+    effective clock, the one the kernel's cycles run at (on MI355X it matches each XCD's GRBM_COUNT
+    counter rate to 0.1 MHz; on MI300X, the rate of the GFX clock against the 100 MHz realtime
+    clock in an ATT trace to 0.2%), not the firmware's clock limit (GfxclkFrequencyLimit). The
+    driver re-reads the table on every read of the file (about 70 us).
     """
 
     HEADER = struct.Struct("<HHIII")
@@ -403,7 +404,7 @@ class PmMetrics:
         "energy": (60, "Q"),  # SocketEnergyAcc: 2^-16 J
         "clkacc": (168, "8Q"),  # GfxclkFrequencyAcc[8]: MHz x 1024 per tick, per XCD
         "busyacc": (384, "Q"),  # SocketGfxBusyAcc: percent x 1024 per tick
-        "ppt": (448, "I"),  # PptResidencyAcc: ticks with the PPT power limiter active
+        "ppt": (448, "I"),  # PptResidencyAcc: ticks with the power limiter (PPT) active
         "limit": (92, "I"),  # GfxclkFrequencyLimit: MHz x 1024, filtered (see PmSampler)
         "temp": (8, "I"),  # MaxSocketTemperature: degrees C x 1024
     }
@@ -510,8 +511,8 @@ class PmSampler:
     previous read started and before this read ended. A line host = a + b * Timestamp (the
     firmware's 10 ns clock) through those intervals places every table to about +-0.2 ms. Two
     consecutive tables give one tick's averages (``PmMetrics.average``), plus the tick's own
-    clock limit: the published GfxclkFrequencyLimit is y <- 0.99 y + 0.01 x per tick, so the limit
-    the power controller set in a tick is x = (y1 - 0.99 y0) / 0.01. Host time is
+    clock limit: the published GfxclkFrequencyLimit was measured to follow y <- 0.99 y + 0.01 x per
+    tick, so the limit the firmware set in a tick is x = (y1 - 0.99 y0) / 0.01. Host time is
     ``trace_clock_ns``, the clock of rocprofv3's kernel trace.
     """
 
