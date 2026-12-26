@@ -184,7 +184,7 @@ The times come from the kernel trace, with a profiler attached, so the number to
 the timed run's.
 
 The window starts at 0.25 s to leave the start-up behind with a margin. With an earlier firmware
-version the margin was needed: a few kernels ran fast at first and then stepped to their settled
+and driver the margin was needed: a few kernels ran fast at first and then stepped to their settled
 level (the tuned attention kernels by 6-8% until ~0.2 s, the inter-wave a4w4 v2 GEMM by 3-5% until
 ~0.25 s), so a window from 50 ms would have read them up to 6% fast. It lasts 1 s because a kernel seldom
 runs back to back for longer than that in a real workload. Past the figure, over 1 to 60 s, the

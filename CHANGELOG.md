@@ -26,7 +26,7 @@ kernels before (the rules and why: [`docs/benchmarking.md`](docs/benchmarking.md
 | Clock and power | the window's per-XCD effective GFX clock, power, busy and power-limiter time from the firmware metrics table (MI300X and MI350/MI355X); TFLOPS also as a percentage of the peak at that clock | not recorded | not recorded |
 | Conditions | input fill, sets, GPU (PCI address, serial number), power cap, clock settings, warm-up and window, versions, and a pass/fail check per rule, in every result (`RESULT` JSON line, `--result-json`) | not recorded | not recorded |
 | Triton cache | each run compiles into a private cache, and so does `occ.sh` | the user's cache | `run_perf_table.py` and `occ.sh` deleted `~/.triton/cache` |
-| a16w16 v9 `llir+amdgcnas`, 4096x4096x8192 fp16, one MI355X, 3 runs each | **181.3 us, 1516 TFLOPS** (runs 181.1, 181.3, 181.4) | 196.5 us, 1399 TFLOPS: -7.7% (runs 192.1, 197.4, 196.5) | 185.5 us, 1482 TFLOPS: -2.3% (runs 185.5, 185.0, 186.1). On an earlier firmware version the same comparison read +3.5% |
+| a16w16 v9 `llir+amdgcnas`, 4096x4096x8192 fp16, one MI355X, 3 runs each | **181.3 us, 1516 TFLOPS** (runs 181.1, 181.3, 181.4) | 196.5 us, 1399 TFLOPS: -7.7% (runs 192.1, 197.4, 196.5) | 185.5 us, 1482 TFLOPS: -2.3% (runs 185.5, 185.0, 186.1). With an earlier firmware and driver the same comparison read +3.5% |
 
 `--rotating-buffer-size` is replaced by the set rule (`--sets` overrides it, for experiments, as
 `--warmup-s` and `--window-s` override the warm-up and window); the intra-wave a8w8/a4w4
@@ -82,8 +82,8 @@ the READMEs' git history):
   top clock, ~2390 MHz. In the old path the idle gap before every dispatch kept the GPU below the cap
   (a16w16 v9: ~970 W and ~1980 MHz, against 1400 W and ~1650 MHz back to back). The higher clock did
   not make it faster: memory latency is fixed in nanoseconds, so v9 needs ~366k cycles per dispatch
-  there against ~299k back to back. Which of the two wins depends on the firmware (the v9 row of the
-  first table).
+  there against ~299k back to back. Which of the two wins has changed with the firmware and driver (the
+  v9 row of the first table).
 - **The GEMMs' MFMA efficiency is lower**, by 0.6-4.4 points at the headline shapes and more at larger K
   (a16w16 v8 at K=16384: 98.1% -> 85.1%), because the trace is now taken in the window at ~1.65 GHz, where
   memory latency costs more cycles, instead of at dispatch 15 in the start-up dip. The attention
