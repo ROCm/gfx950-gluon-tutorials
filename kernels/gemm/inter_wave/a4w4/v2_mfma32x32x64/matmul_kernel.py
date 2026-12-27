@@ -40,7 +40,7 @@ coalesce because there tileN=128 == the warp's N-span, so no gap.)
 import torch
 import triton
 import triton.language as tl
-from common import get_pids, get_pids_magic, group_div_magic
+from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.experimental.gluon.language.amd import warp_pipeline_stage
@@ -149,6 +149,9 @@ def v2_mfma32x32x64(
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 3.7).
+    m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # ---- 8-wave global-load layouts (4-wave a4w4 + 1 extra warp dim) ----
     gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
@@ -272,36 +275,41 @@ def v2_mfma32x32x64(
     offs_am = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gLoadLayoutA))
     offs_ak = gl.arange(0, BLOCK_K // 2, gl.SliceLayout(0, gLoadLayoutA))
     a_tile_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
-    a_base = a_ptr + pid_m * BLOCK_M * stride_am
+    a_base = a_ptr + (pid_m * BLOCK_M + m_top) * stride_am  # the first half
 
     offs_bn = _sigma(
         gl.arange(0, BLOCK_N // 2, gl.SliceLayout(1, gLoadLayoutB))
     )  # B rows in sigma order
     offs_bk = gl.arange(0, BLOCK_K // 2, gl.SliceLayout(0, gLoadLayoutB))
     b_tile_offsets = offs_bn[:, None] * stride_bn + offs_bk[None, :] * stride_bk
-    b_base = b_ptr + pid_n * BLOCK_N * stride_bn
+    b_base = b_ptr + (pid_n * BLOCK_N + n_left) * stride_bn  # the first half
 
     offs_ks_a = gl.arange(0, NG, gl.SliceLayout(0, blocked_a_scales))
     offs_asm = (
         pid_m * BLOCK_M + gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, blocked_a_scales))
     ) % M
     a_sc_offsets = offs_asm[:, None] * stride_asm + offs_ks_a[None, :] * stride_ask
+    a_scales_ptr += m_top * stride_asm  # the A scales follow their half
 
     # B scale offsets cover the FULL N tile ([256, 8]) in one async copy.
     offs_ks_b = gl.arange(0, NG, gl.SliceLayout(0, blocked_b_scales))
     # Same sigma order as the B rows (sigma acts within each 128-row half). Wrap the tile start only:
     # an elementwise `% N` would hide the 4-row runs from the compiler.
-    offs_bsn = (pid_n * BLOCK_N) % N + _sigma(
-        gl.arange(0, BLOCK_N, gl.SliceLayout(1, blocked_b_scales))
+    offs_bsn_tile = gl.arange(0, BLOCK_N, gl.SliceLayout(1, blocked_b_scales))
+    # The two halves trade places when n_left is HN, so the first 128 rows in LDS are always b_left's.
+    offs_bsn = (
+        (pid_n * BLOCK_N) % N
+        + _sigma(offs_bsn_tile)
+        + gl.where(offs_bsn_tile < HN, n_left, -n_left)
     )
     b_sc_offsets = offs_bsn[:, None] * stride_bsn + offs_ks_b[None, :] * stride_bsk
 
     # Scalar (uniform) base-pointer deltas for the quadrant / K-buffer variants.
-    a_half_m = (BLOCK_M // 2) * stride_am  # a_top -> a_bot
-    b_half_n = (BLOCK_N // 2) * stride_bn  # b_left -> b_right
+    a_half_m = (m_bot - m_top) * stride_am  # a_top -> a_bot
+    b_half_n = (n_right - n_left) * stride_bn  # b_left -> b_right
     a_k2 = (BLOCK_K // 2) * stride_ak  # even -> odd (_next) K-step
     b_k2 = (BLOCK_K // 2) * stride_bk
-    a_sc_half_m = (BLOCK_M // 2) * stride_asm
+    a_sc_half_m = (m_bot - m_top) * stride_asm
     a_sc_k = NG * stride_ask
     b_sc_k = NG * stride_bsk
 
@@ -543,10 +551,11 @@ def v2_mfma32x32x64(
     offs_cm = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gStoreLayoutC))
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_quad_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_tl_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
-    c_bl_base = c_tl_base + (BLOCK_M // 2) * stride_cm
-    c_tr_base = c_tl_base + (BLOCK_N // 2) * stride_cn
-    c_br_base = c_bl_base + (BLOCK_N // 2) * stride_cn
+    c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
+    c_tl_base = c_base + (m_top * stride_cm + n_left * stride_cn)
+    c_tr_base = c_base + (m_top * stride_cm + n_right * stride_cn)
+    c_bl_base = c_base + (m_bot * stride_cm + n_left * stride_cn)
+    c_br_base = c_base + (m_bot * stride_cm + n_right * stride_cn)
 
     # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 4): each quadrant
     # runs both K steps and is stored before the next quadrant starts, so the stores overlap the

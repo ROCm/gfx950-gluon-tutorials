@@ -19,7 +19,7 @@ before the warp_pipeline_stage wrapping is added.
 import torch
 import triton
 import triton.language as tl
-from common import get_pids, get_pids_magic, group_div_magic
+from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.experimental.gluon.language.amd import warp_pipeline_stage
@@ -87,6 +87,9 @@ def a16w16_kernel(
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 3.7).
+    m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # ---- 8-wave global-load layouts (v9 4-wave + 1 extra warp dim) ----
     # A half-M tile [BLOCK_M//2, BLOCK_K] = [128, 64]; warps tile M (3 bits = 8 warps).
@@ -182,10 +185,12 @@ def a16w16_kernel(
     a_base = a_ptr + pid_m * BLOCK_M * stride_am
     b_base = b_ptr + pid_n * BLOCK_N * stride_bn
 
-    a_top_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
-    a_bot_offsets = a_top_offsets + (BLOCK_M // 2) * stride_am
-    b_left_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
-    b_right_offsets = b_left_offsets + (BLOCK_N // 2) * stride_bn
+    a_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
+    a_top_offsets = a_offsets + m_top * stride_am
+    a_bot_offsets = a_offsets + m_bot * stride_am
+    b_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+    b_left_offsets = b_offsets + n_left * stride_bn
+    b_right_offsets = b_offsets + n_right * stride_bn
 
     a_top_offsets_next = a_top_offsets + BLOCK_K * stride_ak
     a_bot_offsets_next = a_bot_offsets + BLOCK_K * stride_ak
@@ -311,10 +316,11 @@ def a16w16_kernel(
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     # One shared within-quadrant offset tensor + four scalar base pointers (keeps VGPRs free).
     c_quad_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_tl_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
-    c_bl_base = c_tl_base + (BLOCK_M // 2) * stride_cm
-    c_tr_base = c_tl_base + (BLOCK_N // 2) * stride_cn
-    c_br_base = c_bl_base + (BLOCK_N // 2) * stride_cn
+    c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
+    c_tl_base = c_base + m_top * stride_cm + n_left * stride_cn
+    c_bl_base = c_base + m_bot * stride_cm + n_left * stride_cn
+    c_tr_base = c_base + m_top * stride_cm + n_right * stride_cn
+    c_br_base = c_base + m_bot * stride_cm + n_right * stride_cn
 
     # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 4): each quadrant
     # runs both K steps and is stored before the next quadrant starts, so the stores overlap the

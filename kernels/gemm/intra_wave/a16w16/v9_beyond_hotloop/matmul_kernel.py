@@ -24,7 +24,7 @@
 
 import torch
 import triton
-from common import get_pids, get_pids_magic, group_div_magic
+from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
@@ -78,7 +78,9 @@ def v9_beyond_hotloop(
     1. XCD-aware PID remapping + GROUP_SIZE_M workgroup swizzling for L2 cache locality.
        With USE_MAGIC the mapping's runtime division becomes a multiply by a host-computed
        magic number (get_pids_magic).
-    2. A shorter epilogue (README section 4):
+    2. Workgroups on different XCDs that share an A or B tile load its two halves in opposite order
+       (get_half_starts, README section 3.7).
+    3. A shorter epilogue (README section 4):
        - quadrant-major order: each 128x128 quadrant finishes its last two K steps and is
          stored before the next quadrant starts, so stores overlap the remaining MFMAs;
        - the last K step's MFMAs write VGPRs (cd_regclass="v"), so no AGPR->VGPR copies sit
@@ -94,6 +96,9 @@ def v9_beyond_hotloop(
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
+    # which is the tile's second one for some workgroups (README section 3.7).
+    m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # Half-M global load layout
     gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
@@ -184,10 +189,12 @@ def v9_beyond_hotloop(
     b_base = b_ptr + pid_n * BLOCK_N * stride_bn
 
     # Two sets of offsets: base (even K-steps) and _next (odd K-steps).
-    a_top_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
-    a_bot_offsets = a_top_offsets + BLOCK_M * stride_am // 2
-    b_left_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
-    b_right_offsets = b_left_offsets + BLOCK_N * stride_bn // 2
+    a_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
+    a_top_offsets = a_offsets + m_top * stride_am
+    a_bot_offsets = a_offsets + m_bot * stride_am
+    b_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+    b_left_offsets = b_offsets + n_left * stride_bn
+    b_right_offsets = b_offsets + n_right * stride_bn
 
     a_top_offsets_next = a_top_offsets + BLOCK_K * stride_ak
     a_bot_offsets_next = a_bot_offsets + BLOCK_K * stride_ak
@@ -372,10 +379,9 @@ def v9_beyond_hotloop(
     offs_cm = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gStoreLayoutC))
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
-    c_tl_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_tr_offsets = c_tl_offsets + BLOCK_N * stride_cn // 2
-    c_bl_offsets = c_tl_offsets + BLOCK_M * stride_cm // 2
-    c_br_offsets = c_bl_offsets + BLOCK_N * stride_cn // 2
+    # One offset tensor within a quadrant, plus one pointer per quadrant. Each pointer is computed right
+    # before its store: computing all four here compiles to 240 v_accvgpr_mov.
+    c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
     ## Iterations iterMax - 2 and iterMax - 1, quadrant-major: each quadrant runs both K steps and
     ## is stored before the next quadrant starts, so the first store issues after 64 of the 256
@@ -396,7 +402,8 @@ def v9_beyond_hotloop(
 
     c_tl = acc_tl.to(a_ptr.dtype.element_ty)
     c_tl = _unpermute_n(c_tl, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_tl_offsets, stored_value=c_tl, cache=".wt")
+    c_tl_base = c_base + (m_top * stride_cm + n_left * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_tl_base, offsets=c_offsets, stored_value=c_tl, cache=".wt")
 
     acc_tr = gl.amd.cdna3.mfma(a_top, b_right, acc_tr, cd_regclass="a")
     gl.amd.cdna4.async_copy.wait_group(0)
@@ -406,7 +413,8 @@ def v9_beyond_hotloop(
 
     c_tr = acc_tr.to(a_ptr.dtype.element_ty)
     c_tr = _unpermute_n(c_tr, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_tr_offsets, stored_value=c_tr, cache=".wt")
+    c_tr_base = c_base + (m_top * stride_cm + n_right * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_tr_base, offsets=c_offsets, stored_value=c_tr, cache=".wt")
 
     acc_bl = gl.amd.cdna3.mfma(a_bot, b_left, acc_bl, cd_regclass="a")
     a_bot_g = smemA_bot.index(g_idx).load(dotOpLayoutA)
@@ -414,14 +422,16 @@ def v9_beyond_hotloop(
 
     c_bl = acc_bl.to(a_ptr.dtype.element_ty)
     c_bl = _unpermute_n(c_bl, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_bl_offsets, stored_value=c_bl, cache=".wt")
+    c_bl_base = c_base + (m_bot * stride_cm + n_left * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_bl_base, offsets=c_offsets, stored_value=c_bl, cache=".wt")
 
     acc_br = gl.amd.cdna3.mfma(a_bot, b_right, acc_br, cd_regclass="a")
     acc_br = gl.amd.cdna3.mfma(a_bot_g, b_right_g, acc_br, cd_regclass="v")
 
     c_br = acc_br.to(a_ptr.dtype.element_ty)
     c_br = _unpermute_n(c_br, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_br_offsets, stored_value=c_br, cache=".wt")
+    c_br_base = c_base + (m_bot * stride_cm + n_right * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_br_base, offsets=c_offsets, stored_value=c_br, cache=".wt")
 
 
 def matmul(a, b, c=None, schedule_hint="mfma-schedule"):

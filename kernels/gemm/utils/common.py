@@ -145,3 +145,24 @@ def get_pids_magic(
     pid_m = group_id * GROUP_SIZE_M + pid_in_group % GROUP_SIZE_M
     pid_n = pid_in_group // GROUP_SIZE_M
     return pid_m, pid_n
+
+
+@gluon.jit
+def get_half_starts(pid_m, pid_n, BM: gl.constexpr, BN: gl.constexpr):
+    """The order in which a workgroup loads the two halves of its A tile and of its B tile.
+
+    For kernels that load each tile as two halves (v9 README, section 3.7). Returns the offsets,
+    within the tile, of the half loaded first and of the other one: rows (m_top, m_bot) of A and
+    columns (n_left, n_right) of B. m_top is 0 or BM // 2, n_left is 0 or BN // 2.
+
+    - XCDs that share an A tile differ in bit 0 of the XCD number, so they start on different halves
+      of it. Bit 1 splits the XCDs that share a B tile in two.
+    - Workgroups of one XCD that share a tile start on the same half of it, so they can still reuse
+      each other's lines in that XCD's L2.
+    - The bit of pid_m and pid_n mixes the four possible starts within every XCD, which spreads the
+      C stores at the end of the kernel over the memory.
+    """
+    pid = gl.program_id(axis=0)  # its low 3 bits are the XCD number (8 XCDs)
+    m_top = ((pid ^ (pid_m >> 1)) & 1) * (BM // 2)
+    n_left = (((pid >> 1) ^ (pid_n >> 1)) & 1) * (BN // 2)
+    return m_top, BM // 2 - m_top, n_left, BN // 2 - n_left

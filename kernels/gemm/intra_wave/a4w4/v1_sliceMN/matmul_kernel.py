@@ -6,7 +6,7 @@
 
 import torch
 import triton
-from common import get_pids, get_pids_magic, group_div_magic
+from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
@@ -124,6 +124,9 @@ def v1_sliceMN(
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 3.7).
+    m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # ------------------------------------------------------------------
     # Global load layouts (half-M, half-N)
@@ -299,8 +302,9 @@ def v1_sliceMN(
     # ------------------------------------------------------------------
     offs_am = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gLoadLayoutA))
     offs_ak = gl.arange(0, BLOCK_K // 2, gl.SliceLayout(0, gLoadLayoutA))
-    a_top_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
-    a_bot_offsets = a_top_offsets + (BLOCK_M // 2) * stride_am
+    a_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
+    a_top_offsets = a_offsets + m_top * stride_am
+    a_bot_offsets = a_offsets + m_bot * stride_am
     a_top_offsets_next = a_top_offsets + (BLOCK_K // 2) * stride_ak
     a_bot_offsets_next = a_bot_offsets + (BLOCK_K // 2) * stride_ak
     a_base = a_ptr + pid_m * BLOCK_M * stride_am
@@ -310,8 +314,9 @@ def v1_sliceMN(
     # a16w16/v9; the B scales below use the same order.
     offs_bn = _tau(offs_bn)
     offs_bk = gl.arange(0, BLOCK_K // 2, gl.SliceLayout(0, gLoadLayoutB))
-    b_left_offsets = offs_bn[:, None] * stride_bn + offs_bk[None, :] * stride_bk
-    b_right_offsets = b_left_offsets + (BLOCK_N // 2) * stride_bn
+    b_offsets = offs_bn[:, None] * stride_bn + offs_bk[None, :] * stride_bk
+    b_left_offsets = b_offsets + n_left * stride_bn
+    b_right_offsets = b_offsets + n_right * stride_bn
     b_left_offsets_next = b_left_offsets + (BLOCK_K // 2) * stride_bk
     b_right_offsets_next = b_right_offsets + (BLOCK_K // 2) * stride_bk
     b_base = b_ptr + pid_n * BLOCK_N * stride_bn
@@ -322,11 +327,12 @@ def v1_sliceMN(
     # bump in the loop, mirroring v0_sliceN).
     # ------------------------------------------------------------------
     offs_ks_a = gl.arange(0, BLOCK_K // SCALE_GROUP_SIZE, gl.SliceLayout(0, blocked_scales_half))
-    offs_asm_top = (
+    offs_asm = (
         pid_m * BLOCK_M + gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, blocked_scales_half))
     ) % M
-    a_sc_top_offsets = offs_asm_top[:, None] * stride_asm + offs_ks_a[None, :] * stride_ask
-    a_sc_bot_offsets = a_sc_top_offsets + (BLOCK_M // 2) * stride_asm
+    a_sc_offsets = offs_asm[:, None] * stride_asm + offs_ks_a[None, :] * stride_ask
+    a_sc_top_offsets = a_sc_offsets + m_top * stride_asm
+    a_sc_bot_offsets = a_sc_offsets + m_bot * stride_asm
     a_sc_top_offsets_next = a_sc_top_offsets + (BLOCK_K // SCALE_GROUP_SIZE) * stride_ask
     a_sc_bot_offsets_next = a_sc_bot_offsets + (BLOCK_K // SCALE_GROUP_SIZE) * stride_ask
 
@@ -336,8 +342,9 @@ def v1_sliceMN(
     # Wrap the tile start only: tau permutes within 128 rows, and an elementwise `% N` would hide
     # the 4-row runs from the compiler.
     offs_bsn_left = (pid_n * BLOCK_N) % N + offs_bsn
-    b_sc_left_offsets = offs_bsn_left[:, None] * stride_bsn + offs_ks_b[None, :] * stride_bsk
-    b_sc_right_offsets = b_sc_left_offsets + (BLOCK_N // 2) * stride_bsn
+    b_sc_offsets = offs_bsn_left[:, None] * stride_bsn + offs_ks_b[None, :] * stride_bsk
+    b_sc_left_offsets = b_sc_offsets + n_left * stride_bsn
+    b_sc_right_offsets = b_sc_offsets + n_right * stride_bsn
     b_sc_left_offsets_next = b_sc_left_offsets + (BLOCK_K // SCALE_GROUP_SIZE) * stride_bsk
     b_sc_right_offsets_next = b_sc_right_offsets + (BLOCK_K // SCALE_GROUP_SIZE) * stride_bsk
 
@@ -621,11 +628,10 @@ def v1_sliceMN(
 
     offs_cm = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gStoreLayoutC_local))
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC_local))
-    c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
-    c_tl_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_tr_offsets = c_tl_offsets + (BLOCK_N // 2) * stride_cn
-    c_bl_offsets = c_tl_offsets + (BLOCK_M // 2) * stride_cm
-    c_br_offsets = c_bl_offsets + (BLOCK_N // 2) * stride_cn
+    # One offset tensor within a quadrant, plus one pointer per quadrant. Each pointer is computed from
+    # c_ptr right before its store: sharing a tile base between them compiles to 224-248
+    # v_accvgpr_mov.
+    c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
     # Iterations iterMax - 2 and iterMax - 1, quadrant-major (a16w16/v9 README section 4): each
     # quadrant runs both K steps and is stored before the next quadrant starts, so the stores overlap
@@ -645,7 +651,10 @@ def v1_sliceMN(
     b_sc_right = smem_b_sc_r.index(l_idx).load(scale_b_layout)
 
     c_tl = _unpermute_n(acc_tl.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
-    gl.amd.cdna4.buffer_store(c_tl, c_base, c_tl_offsets, cache=".wt")
+    c_tl_base = c_ptr + (
+        (pid_m * BLOCK_M + m_top) * stride_cm + (pid_n * BLOCK_N + n_left) * stride_cn
+    )
+    gl.amd.cdna4.buffer_store(c_tl, c_tl_base, c_offsets, cache=".wt")
 
     acc_tr = _mfma(a_top, a_sc_top, b_right, b_sc_right, acc_tr, "a")
     gl.amd.cdna4.async_copy.wait_group(0)
@@ -656,7 +665,10 @@ def v1_sliceMN(
     a_sc_bot = smem_a_sc_b.index(l_idx).load(scale_a_layout)
 
     c_tr = _unpermute_n(acc_tr.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
-    gl.amd.cdna4.buffer_store(c_tr, c_base, c_tr_offsets, cache=".wt")
+    c_tr_base = c_ptr + (
+        (pid_m * BLOCK_M + m_top) * stride_cm + (pid_n * BLOCK_N + n_right) * stride_cn
+    )
+    gl.amd.cdna4.buffer_store(c_tr, c_tr_base, c_offsets, cache=".wt")
 
     acc_bl = _mfma(a_bot, a_sc_bot, b_left, b_sc_left, acc_bl, "a")
     a_bot_g = smemA_bot.index(g_idx).load(dot_a_layout)
@@ -664,13 +676,19 @@ def v1_sliceMN(
     acc_bl = _mfma(a_bot_g, a_sc_bot_g, b_left_g, b_sc_left_g, acc_bl, "v")
 
     c_bl = _unpermute_n(acc_bl.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
-    gl.amd.cdna4.buffer_store(c_bl, c_base, c_bl_offsets, cache=".wt")
+    c_bl_base = c_ptr + (
+        (pid_m * BLOCK_M + m_bot) * stride_cm + (pid_n * BLOCK_N + n_left) * stride_cn
+    )
+    gl.amd.cdna4.buffer_store(c_bl, c_bl_base, c_offsets, cache=".wt")
 
     acc_br = _mfma(a_bot, a_sc_bot, b_right, b_sc_right, acc_br, "a")
     acc_br = _mfma(a_bot_g, a_sc_bot_g, b_right_g, b_sc_right_g, acc_br, "v")
 
     c_br = _unpermute_n(acc_br.to(c_ptr.type.element_ty), layout=gStoreLayoutC)
-    gl.amd.cdna4.buffer_store(c_br, c_base, c_br_offsets, cache=".wt")
+    c_br_base = c_ptr + (
+        (pid_m * BLOCK_M + m_bot) * stride_cm + (pid_n * BLOCK_N + n_right) * stride_cn
+    )
+    gl.amd.cdna4.buffer_store(c_br, c_br_base, c_offsets, cache=".wt")
 
 
 def matmul(a, b, a_scales, b_scales, schedule_hint="mfma-schedule", c=None):

@@ -24,7 +24,7 @@
 
 import torch
 import triton
-from common import get_pids, get_pids_magic, group_div_magic
+from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
@@ -95,6 +95,9 @@ def a8w8_kernel(
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 3.7).
+    m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # Half-M global load layout: drop the [128, 0] register base.
     gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
@@ -183,10 +186,12 @@ def a8w8_kernel(
     b_base = b_ptr + pid_n * BLOCK_N * stride_bn
 
     # Two sets of offsets: base (even K-steps) and _next (odd K-steps).
-    a_top_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
-    a_bot_offsets = a_top_offsets + BLOCK_M * stride_am // 2
-    b_left_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
-    b_right_offsets = b_left_offsets + BLOCK_N * stride_bn // 2
+    a_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
+    a_top_offsets = a_offsets + m_top * stride_am
+    a_bot_offsets = a_offsets + m_bot * stride_am
+    b_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+    b_left_offsets = b_offsets + n_left * stride_bn
+    b_right_offsets = b_offsets + n_right * stride_bn
 
     a_top_offsets_next = a_top_offsets + BLOCK_K * stride_ak
     a_bot_offsets_next = a_bot_offsets + BLOCK_K * stride_ak
@@ -395,10 +400,9 @@ def a8w8_kernel(
     offs_cm = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gStoreLayoutC))
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
-    c_tl_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_tr_offsets = c_tl_offsets + BLOCK_N * stride_cn // 2
-    c_bl_offsets = c_tl_offsets + BLOCK_M * stride_cm // 2
-    c_br_offsets = c_bl_offsets + BLOCK_N * stride_cn // 2
+    # One offset tensor within a quadrant, plus one pointer per quadrant, computed right before its
+    # store (a16w16/v9 README section 4).
+    c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
     ## Iterations iterMax - 2 and iterMax - 1, quadrant-major: each quadrant runs both K steps and
     ## is stored before the next quadrant starts, so the first store issues after 32 of the 128
@@ -423,7 +427,8 @@ def a8w8_kernel(
 
     c_tl = acc_tl.to(gl.float16)
     c_tl = _unpermute_n(c_tl, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_tl_offsets, stored_value=c_tl, cache=".wt")
+    c_tl_base = c_base + (m_top * stride_cm + n_left * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_tl_base, offsets=c_offsets, stored_value=c_tl, cache=".wt")
 
     acc_tr = gl.amd.cdna4.mfma_scaled(
         a_top, None, "e5m2", b_right, None, "e5m2", acc_tr, cd_regclass="a"
@@ -437,7 +442,8 @@ def a8w8_kernel(
 
     c_tr = acc_tr.to(gl.float16)
     c_tr = _unpermute_n(c_tr, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_tr_offsets, stored_value=c_tr, cache=".wt")
+    c_tr_base = c_base + (m_top * stride_cm + n_right * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_tr_base, offsets=c_offsets, stored_value=c_tr, cache=".wt")
 
     acc_bl = gl.amd.cdna4.mfma_scaled(
         a_bot, None, "e5m2", b_left, None, "e5m2", acc_bl, cd_regclass="a"
@@ -449,7 +455,8 @@ def a8w8_kernel(
 
     c_bl = acc_bl.to(gl.float16)
     c_bl = _unpermute_n(c_bl, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_bl_offsets, stored_value=c_bl, cache=".wt")
+    c_bl_base = c_base + (m_bot * stride_cm + n_left * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_bl_base, offsets=c_offsets, stored_value=c_bl, cache=".wt")
 
     acc_br = gl.amd.cdna4.mfma_scaled(
         a_bot, None, "e5m2", b_right, None, "e5m2", acc_br, cd_regclass="a"
@@ -460,7 +467,8 @@ def a8w8_kernel(
 
     c_br = acc_br.to(gl.float16)
     c_br = _unpermute_n(c_br, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_br_offsets, stored_value=c_br, cache=".wt")
+    c_br_base = c_base + (m_bot * stride_cm + n_right * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_br_base, offsets=c_offsets, stored_value=c_br, cache=".wt")
 
 
 def matmul(a, b, schedule_hint="mfma-schedule", c=None):
