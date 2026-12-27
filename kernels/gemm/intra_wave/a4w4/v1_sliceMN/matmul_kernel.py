@@ -125,7 +125,7 @@ def v1_sliceMN(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (a16w16/v9 README section 3.7).
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 6).
     m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # ------------------------------------------------------------------
@@ -633,7 +633,7 @@ def v1_sliceMN(
     # v_accvgpr_mov.
     c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
-    # Iterations iterMax - 2 and iterMax - 1, quadrant-major (a16w16/v9 README section 4): each
+    # Iterations iterMax - 2 and iterMax - 1, quadrant-major (a16w16/v9 README section 5): each
     # quadrant runs both K steps and is stored before the next quadrant starts, so the stores overlap
     # the remaining MFMAs. The last K step's MFMAs write VGPRs (cd_regclass="v"); C is stored
     # write-through (".wt").

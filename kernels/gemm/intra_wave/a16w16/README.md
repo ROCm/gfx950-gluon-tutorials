@@ -24,7 +24,7 @@ a16w16/
 ├── v6_loop_unroll/       # Loop unrolling to eliminate copy overhead
 ├── v7_sliceN/            # N-slicing for register pressure reduction
 ├── v8_sliceMN/           # M+N slicing, buffer load throughput analysis
-└── v9_beyond_hotloop/    # L2 cache locality via XCD-aware PID remapping
+└── v9_beyond_hotloop/    # Outside the loop: L2 locality, prologue, epilogue, start halves
 ```
 
 ## 2. How to Run
@@ -52,7 +52,7 @@ This section tells the story of how we transformed a 542 TFLOPS naive kernel int
 | v6 | loop_unroll | Codegen | Eliminate copy overhead, DIDT/PIT analysis |
 | v7 | sliceN | Register pressure | N-slicing, accumulators pinned to AGPRs (`cd_regclass`) |
 | v8 | sliceMN | Register pressure, throughput | M+N slicing, buffer load TCP stall analysis |
-| v9 | beyond_hotloop | L2 locality | XCD-aware PID remapping with GROUP_SIZE_M |
+| v9 | beyond_hotloop | L2 locality, prologue, epilogue, memory traffic | XCD-aware PID remapping with GROUP_SIZE_M, tile mapping without a division, C stored straight from the MFMA registers, XCDs that share a tile start on different halves |
 
 ### Act I: Getting the Basics Right (v0–v3)
 
@@ -88,9 +88,9 @@ The last gap is scattered SALU instructions at iteration boundaries. **amdgcnas*
 
 **The L2 locality puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from ~5M to ~4M. Lower cache traffic means the loop waits less for its loads. With the changes below, v9 adds 3.0% of throughput on top of v8 at K=8192 (1485 → 1529 TFLOPS), about 2% of it from L2 locality, and 13% at K=16384, nearly all from L2 locality.
 
-**The prologue and epilogue.** At small K, the fixed work per workgroup is a large share of the launch. v9 removes the runtime division from the tile mapping with a host-computed magic number. It also reorganizes the epilogue: each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. The epilogue loses all its AGPR copies, its LDS round trip and the write-back at kernel end. This shortens an M = N = 4096, K = 512 launch by 16%; at K = 8192, where the chip is power-limited, the gain is about 1%.
+**The prologue and epilogue.** At small K, the fixed work per workgroup is a large share of the launch. v9 removes the runtime division from the tile mapping with a host-computed magic number. It also reorganizes the epilogue: each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. The epilogue loses all its AGPR copies, its LDS round trip and the write-back at kernel end. At M = N = 4096, K = 512 this adds 16% TFLOPS; at K = 8192, where the chip is power-limited, the gain is about 1%.
 
-**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. That changes nothing in the loop, and it takes 18% off a K = 32768 launch in fp16, where the loop waits for memory.
+**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. That changes nothing in the loop, and it adds 21% TFLOPS at K = 32768 in fp16, where the loop waits for memory.
 
 ### The Results
 

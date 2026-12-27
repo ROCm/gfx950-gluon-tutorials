@@ -122,7 +122,7 @@ def get_pids_magic(
     instruction, that compiles to a reciprocal-and-correct sequence at the start of every workgroup.
     Here the quotient comes from a multiply-high by MAGIC = group_div_magic(M, N, BM, BN,
     GROUP_SIZE_M), computed once on the host. Every group is full, so the remaining divisions are by
-    the constexpr GROUP_SIZE_M (see the v9 README, section 3.6).
+    the constexpr GROUP_SIZE_M (see the v9 README, section 4).
     """
     pid = gl.program_id(axis=0)
     num_pid_n = gl.cdiv(N, BN)
@@ -151,7 +151,7 @@ def get_pids_magic(
 def get_half_starts(pid_m, pid_n, BM: gl.constexpr, BN: gl.constexpr):
     """The order in which a workgroup loads the two halves of its A tile and of its B tile.
 
-    For kernels that load each tile as two halves (v9 README, section 3.7). Returns the offsets,
+    For kernels that load each tile as two halves (v9 README, section 6). Returns the offsets,
     within the tile, of the half loaded first and of the other one: rows (m_top, m_bot) of A and
     columns (n_left, n_right) of B. m_top is 0 or BM // 2, n_left is 0 or BN // 2.
 

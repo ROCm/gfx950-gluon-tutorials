@@ -150,7 +150,7 @@ def v2_mfma32x32x64(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (a16w16/v9 README section 3.7).
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 6).
     m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # ---- 8-wave global-load layouts (4-wave a4w4 + 1 extra warp dim) ----
@@ -557,7 +557,7 @@ def v2_mfma32x32x64(
     c_bl_base = c_base + (m_bot * stride_cm + n_left * stride_cn)
     c_br_base = c_base + (m_bot * stride_cm + n_right * stride_cn)
 
-    # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 4): each quadrant
+    # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 5): each quadrant
     # runs both K steps and is stored before the next quadrant starts, so the stores overlap the
     # remaining MFMAs. Order tl, tr, bl, br. C is stored write-through (".wt").
     l_idx = (iterMax - 2) % 2

@@ -96,7 +96,7 @@ def a8w8_kernel(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (a16w16/v9 README section 3.7).
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 6).
     m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # Half-M global load layout: drop the [128, 0] register base.
@@ -401,7 +401,7 @@ def a8w8_kernel(
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
     # One offset tensor within a quadrant, plus one pointer per quadrant, computed right before its
-    # store (a16w16/v9 README section 4).
+    # store (a16w16/v9 README section 5).
     c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
     ## Iterations iterMax - 2 and iterMax - 1, quadrant-major: each quadrant runs both K steps and

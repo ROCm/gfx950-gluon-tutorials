@@ -79,8 +79,8 @@ def v9_beyond_hotloop(
        With USE_MAGIC the mapping's runtime division becomes a multiply by a host-computed
        magic number (get_pids_magic).
     2. Workgroups on different XCDs that share an A or B tile load its two halves in opposite order
-       (get_half_starts, README section 3.7).
-    3. A shorter epilogue (README section 4):
+       (get_half_starts, README section 6).
+    3. A shorter epilogue (README section 5):
        - quadrant-major order: each 128x128 quadrant finishes its last two K steps and is
          stored before the next quadrant starts, so stores overlap the remaining MFMAs;
        - the last K step's MFMAs write VGPRs (cd_regclass="v"), so no AGPR->VGPR copies sit
@@ -97,7 +97,7 @@ def v9_beyond_hotloop(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (README section 3.7).
+    # which is the tile's second one for some workgroups (README section 6).
     m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
 
     # Half-M global load layout
@@ -364,7 +364,7 @@ def v9_beyond_hotloop(
         a_base += BLOCK_K * stride_ak * 2
         b_base += BLOCK_K * stride_bk * 2
 
-    ## Epilogue (README section 4).
+    ## Epilogue (README section 5).
     ## Store layout: the MFMA accumulator layout with its N bits relabeled by tau, so each lane
     ## holds 8 consecutive C columns (register bits n1 n2 n4) and stores them as one 16 B write.
     ## Converting the relabeled accumulator to it moves no data (see _unpermute_n).

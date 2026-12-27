@@ -66,9 +66,9 @@ K (less per-quadrant register pressure).
 
 The kernel also takes the changes of
 [a16w16/v9_beyond_hotloop](../../a16w16/v9_beyond_hotloop/README.md) outside the loop: the
-division-free tile mapping (§3.6 there), the start halves (§3.7 there: XCDs that share a tile load its
+division-free tile mapping (§4 there), the start halves (§6 there: XCDs that share a tile load its
 two halves in opposite order), and the quadrant-major epilogue that stores C write-through, straight
-from the MFMA registers (§4 there). Three things differ from FP16:
+from the MFMA registers (§5 there). Three things differ from FP16:
 
 - **The B scale rows are permuted like the B columns.** The scales are contiguous along N and load
   straight into LDS, 4 bytes per lane, so the permutation has to keep runs of 4 rows. It is written
@@ -79,9 +79,8 @@ from the MFMA registers (§4 there). Three things differ from FP16:
 - **`K` is a runtime argument.** With `K` as a `gl.constexpr`, the main loop runs once at the
   shortest K (1024), LLVM straight-lines the kernel, and the epilogue then spills 24 VGPRs.
 
-These changes shorten a K = 1024 launch by 25%, a K = 8192 launch by 4% and a K = 32768 launch by
-1.0% (M = N = 4096). The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone
-take 23% off a launch.
+At M = N = 4096 these changes add 32% TFLOPS at K = 1024, 5% at K = 8192 and 1.0% at
+K = 32768. The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone add 30%.
 
 ## 2. Pipeline
 

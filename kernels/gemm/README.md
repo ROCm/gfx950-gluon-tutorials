@@ -72,7 +72,7 @@ gemm/
 │   │   ├── v6_loop_unroll/                #   loop unrolling
 │   │   ├── v7_sliceN/                     #   N-slicing (register pressure)
 │   │   ├── v8_sliceMN/                    #   M+N slicing
-│   │   └── v9_beyond_hotloop/             #   XCD-aware PID remapping (L2 locality)
+│   │   └── v9_beyond_hotloop/             #   L2 locality, prologue, epilogue, start halves
 │   ├── a8w8/                              # BF8 (e5m2) — single kernel (no version subdirs)
 │   └── a4w4/                              # MXFP4 (e2m1) — adds the per-group scale pipeline
 │       ├── v0_sliceN/                     #   N-slicing + LDS round-trip scales

@@ -34,16 +34,16 @@ dot_a_layout = gl.DotOperandLayout(..., k_width=16)                            #
 
 **The epilogue and the tile mapping are new too.** v2 uses the division-free tile mapping, the start
 halves and the quadrant-major epilogue of [`a16w16/v9`](../../../intra_wave/a16w16/v9_beyond_hotloop/README.md)
-(§3.6, §3.7 and §4 there), which v0 and v1 do not have. Three things are specific to this kernel:
+(§4, §6 and §5 there), which v0 and v1 do not have. Three things are specific to this kernel:
 
 - The accumulator holds other column bits in registers, so the B columns (and the B scale rows) are
   permuted by swapping bits n4 and n8.
 - The accumulator spans 32 rows per store, so a direct store would write only 32 B per row. A
   `convert_layout` that compiles to 8 `v_permlane16_swap` per quadrant turns that into 64 B per row.
-  This matters with write-through stores: in 32 B pieces, a K=8192 launch takes 34% longer.
+  This matters with write-through stores: 32 B pieces cost 25% of the TFLOPS at K=8192.
 - The scales of both B halves are loaded in one copy, so a workgroup that starts on the right half
   swaps the two 128-row halves in the row offsets. The start halves add two scalar instructions to the
-  hot loop. At M = N = 8192, K = 1024 they take 20% off a launch.
+  hot loop. At M = N = 8192, K = 1024 they add 25% TFLOPS.
 
 ## 2. Why 32×32×64 — the ds co-issue window
 
