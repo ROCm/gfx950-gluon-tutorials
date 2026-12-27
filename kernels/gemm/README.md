@@ -60,7 +60,7 @@ The larger question this repository asks is **where the scheduling intelligence 
 
 ```
 gemm/
-├── utils/                                # shared Gluon device helpers (get_pids), used by both routes
+├── utils/                                # shared helpers (get_pids, get_pids_magic, get_half_starts), used by both routes
 ├── intra_wave/                            # 4-wave — compiler interleaves MFMA + loads (MFMA sched + amdgcnas)
 │   ├── a16w16/                            # FP16/BF16 — the v0→v9 optimization journey (start here)
 │   │   ├── v0_naive/                      #   baseline: explicit layouts, correctness-first
@@ -95,15 +95,16 @@ scheduler + amdgcnas, with their MFMA accumulators pinned to AGPRs in the kernel
 
 ![GEMM peak throughput: 4-wave vs 8-wave, per precision](images/perf_summary.png)
 
-Bars are peak TFLOPS at each precision's headline shape (FP16/BF16 K=8192, BF8 K=16384, MXFP4 K=32768); the **red** label inside each bar is the per-SIMD loop MFMA efficiency. The 4-wave bars are `intra_wave` (a16w16 v9, a8w8, a4w4 v1); the 8-wave bars are `inter_wave` (a16w16, a8w8, a4w4 v1). Each bar is its route's best variant at that shape: the MXFP4 8-wave bar is **v1** (5036 TFLOPS / 80.7% MFMA), 2.6% ahead of v2 (4906 / 98.1%) in the 1 s window, which issues its MFMAs more densely and so runs at a lower clock at the power cap (1376 MHz against 1704 MHz).
+Bars are peak TFLOPS at each precision's headline shape (FP16/BF16 K=8192, BF8 K=16384, MXFP4 K=32768); the **red** label inside each bar is the per-SIMD loop MFMA efficiency. The 4-wave bars are `intra_wave` (a16w16 v9, a8w8, a4w4 v1); the 8-wave bars are `inter_wave` (a16w16, a8w8, a4w4 v2). Each bar is its route's best variant at that shape: the MXFP4 8-wave bar is **v2** (5097 TFLOPS / 97.9% MFMA), 1% ahead of v1 (5036 / 80.7%). The gap is much smaller than the one in MFMA efficiency, because v2 issues its MFMAs more densely and so runs at a lower clock at the power cap (1377 MHz against 1704 MHz).
 
 > [!NOTE]
 > The **4-wave** bars come from `scripts/run_perf_table.py`, the **8-wave** bars from
 > `scripts/collect_perf.py`. In both, the MFMA efficiency is the in-loop figure from an ATT trace
 > of the dispatch in the middle of the timed window, per SIMD (8-wave: 2 waves/SIMD → per-wave
-> fraction × 2).
+> fraction × 2). Single traces of one kernel scatter by a few points, so the bars show the median of
+> four traces.
 > Numbers vary across MI350-class parts, ROCm and Triton versions, and absolute TFLOPS differ
-> between MI355X parts. The FP16 optimization journey's headline (1515 TFLOPS) is documented in
+> between MI355X parts. The FP16 optimization journey's headline (1529 TFLOPS) is documented in
 > [`a16w16/`](intra_wave/a16w16/).
 
 The 4-wave kernels use Triton's MFMA scheduler (in the pinned Triton; the kernels pass `schedule_hint="mfma-schedule"` themselves) and the [amdgcnas](../../plugins/amdgcnas/README.md) plugin — see [`intra_wave/README.md §2.1`](intra_wave/README.md#21-triton-build-the-mfma-scheduler-and-the-amdgcnas-plugin). The 8-wave kernels schedule themselves with `warp_pipeline_stage` (no plugins, no env vars).

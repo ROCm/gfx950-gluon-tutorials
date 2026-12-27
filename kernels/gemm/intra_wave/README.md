@@ -64,19 +64,19 @@ The MFMA scheduler, the `cd_regclass` pins, and `amdgcnas` are the minimum tools
 **Relative contributions.** All four kernels below carry the pins in every config, so the split
 is between the scheduler and amdgcnas (TFLOPS and MFMA efficiency; a16w16 at K=8192, a8w8 at
 K=16384, a4w4 at K=32768; MFMA efficiency from an ATT trace of the dispatch in the middle of the
-timed window):
+timed window, the median of four traces for a16w16 v9, a8w8 and a4w4 v1 with `llir+amdgcnas`):
 
 | kernel | `base` | `llir` | `llir+amdgcnas` |
 |---|---|---|---|
 | a16w16 v7 | 1154 TFLOPS, 56.0% | 1475, 91.6% | 1476, 93.3% |
-| a16w16 v9 | 1276, 71.0% | 1500, 92.8% | 1515, 95.2% |
-| a8w8      | 2859, 69.7% | 3189, 93.1% | 3241, 95.3% |
-| a4w4 v1   | 4769, 67.8% | 5384, 83.0% | 5596, 90.4% |
+| a16w16 v9 | 1286, 72.0% | 1514, 93.4% | 1529, 96.5% |
+| a8w8      | 2851, 70.3% | 3213, 91.9% | 3311, 97.2% |
+| a4w4 v1   | 4721, 65.3% | 5442, 83.3% | 5628, 91.4% |
 
-The MFMA scheduler is the large step: +12% to +28% of throughput and 15–36 points of MFMA
+The MFMA scheduler is the large step: +13% to +28% of throughput and 18–36 points of MFMA
 efficiency, because the stock scheduler does not interleave the MFMA and memory streams. amdgcnas
-adds another 1.7–7.4 points of efficiency — most on MXFP4, where the scale pipeline leaves the densest
-SALU activity — worth up to 3.9% of throughput. The pins do their work underneath both: measured on
+adds another 1.7–8.1 points of efficiency — most on MXFP4, where the scale pipeline leaves the densest
+SALU activity — worth up to 3.4% of throughput. The pins do their work underneath both: measured on
 v7 with and without them, they take the `llir` loop from 116 `v_accvgpr_*` copies to none (+7.4%)
 ([v7 §4.3](a16w16/v7_sliceN/README.md#43-pinning-the-accumulators-cd_regclass)), and amdgcnas
 runs only on the pinned kernels, since it assumes the accumulators are in AGPRs. The kernels
@@ -147,7 +147,7 @@ python ../../../scripts/run_perf_table.py --kernel a16w16 --versions 8 --configs
 
 ## 3. FP16: The Optimization Journey
 
-The [a16w16/](a16w16/) directory documents a step-by-step optimization journey from a naive 542 TFLOPS baseline to a near-optimal 1515 TFLOPS implementation—a **~2.8× improvement** through 10 versions (v0–v9).
+The [a16w16/](a16w16/) directory documents a step-by-step optimization journey from a naive 542 TFLOPS baseline to a near-optimal 1529 TFLOPS implementation—a **~2.8× improvement** through 10 versions (v0–v9).
 
 **Start here** to learn how to write high-performance Gluon kernels. Then proceed to [a8w8/](a8w8/) and [a4w4/](a4w4/) in that order.
 

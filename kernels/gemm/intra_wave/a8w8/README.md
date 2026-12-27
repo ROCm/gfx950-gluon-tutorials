@@ -26,7 +26,7 @@ a8w8/
 
 ## 2. Key Differences from FP16
 
-The BF8 kernel uses the same optimization techniques as the final a16w16 design — `a16w16/v8_sliceMN`'s M+N slicing and natural-pipeline epilogue, plus `a16w16/v9_beyond_hotloop`'s XCD-aware PID remapping — with parameters adjusted to match BF8 MFMA instruction characteristics.
+The BF8 kernel uses the same optimization techniques as the final a16w16 design — `a16w16/v8_sliceMN`'s M+N slicing, plus `a16w16/v9_beyond_hotloop`'s XCD-aware PID remapping, division-free tile mapping and epilogue — with parameters adjusted to match BF8 MFMA instruction characteristics.
 
 | Aspect | FP16 (a16w16) | BF8 (a8w8) |
 |--------|---------------|------------|
@@ -123,11 +123,13 @@ This kernel incorporates all optimizations from the a16w16 tutorial series:
 - **M+N slicing** — Separate `smemA_top` / `smemA_bot` / `smemB_left` / `smemB_right` buffers split A along M and B along N, reducing peak register pressure to ~384 registers and giving four 128×128 accumulator quadrants
 - **Loop unrolling by 2** — Eliminates per-iteration buffer index computation; uses pre-computed `_next` offsets so `a_base`/`b_base` advance by 2×BLOCK_K once per unrolled iteration
 - **3-stage pipeline** — Overlaps global loads (`buffer_load_to_lds`), LDS loads (`ds_read`), and MFMA compute
-- **Natural-pipeline epilogue** — Each of the four quadrant stores follows its MFMA with one MFMA-cycle gap, keeping the MFMA unit busy while a store drains on the write path
+- **Division-free tile mapping** — A magic number computed on the host replaces the runtime division in the PID mapping
+- **Start halves** — XCDs that share an A or B tile load its two halves in opposite order ([v9 §3.7](../a16w16/v9_beyond_hotloop/README.md#37-xcds-that-share-a-tile-start-on-different-halves)). At M = N = 4096 this alone takes 3.1% off a K = 512 launch and 4.3% off a K = 32768 launch; at M = N = 8192, K = 512 it takes off 26%
+- **Quadrant-major epilogue** — Each quadrant runs its last two K steps and is stored before the next one starts, so the stores overlap the remaining MFMAs. The last MFMAs write VGPRs, and permuted B columns let each lane store C straight from the MFMA registers, write-through
 
 For detailed explanations of these techniques, refer to the corresponding versions in `a16w16/`:
-- XCD remapping and workgroup swizzling: [v9_beyond_hotloop](../a16w16/v9_beyond_hotloop/README.md)
-- M+N slicing and natural-pipeline epilogue: [v8_sliceMN](../a16w16/v8_sliceMN/README.md)
+- XCD remapping, workgroup swizzling, tile mapping, start halves and epilogue: [v9_beyond_hotloop](../a16w16/v9_beyond_hotloop/README.md)
+- M+N slicing: [v8_sliceMN](../a16w16/v8_sliceMN/README.md)
 - Loop unrolling: [v6_loop_unroll](../a16w16/v6_loop_unroll/README.md)
 - Local prefetch: [v5_local_prefetch](../a16w16/v5_local_prefetch/README.md)
 - Global prefetch: [v4_global_prefetch](../a16w16/v4_global_prefetch/README.md)
@@ -138,17 +140,19 @@ Shape 4096×4096×16384, BF8 (e5m2), Triton `gfx950-tutorial-v3.1`: graph replay
 dispatches over rotating cold input sets, a 0.25 s warm-up then a 1 s window
 ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)), the median of three runs on one
 MI355X at its 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch in the middle of
-the window.
+the window (`llir+amdgcnas`: the median of four traces).
 
 | Configuration  | TFLOPS | VGPRs | Spills | MFMA Eff. |
 |----------------|--------|-------|--------|-----------|
-| base           |   2859 |   448 |      0 |    69.68% |
-| llir           |   3189 |   448 |      0 |    93.09% |
-| llir+amdgcnas  |   3241 |   448 |      0 |    95.27% |
+| base           |   2851 |   496 |      0 |    70.33% |
+| llir           |   3213 |   496 |      0 |    91.91% |
+| llir+amdgcnas  |   3311 |   496 |      0 |    97.22% |
 
 **M+N slicing keeps the kernel spill-free.** Splitting A across two `smemA_top` / `smemA_bot` allocations gives four 128×128 accumulator quadrants, keeping peak register pressure in budget.
 
-**The accumulators are pinned to AGPRs in the kernel.** Every `mfma_scaled` call passes `cd_regclass="a"` (see [a16w16 v7 §4.3](../a16w16/v7_sliceN/README.md)), so all three configurations run with the accumulators in AGPRs, 448 arch VGPRs and no in-loop `v_accvgpr_*` copies. `llir` then interleaves the loop to **3189 TFLOPS / 93.09%**, and `amdgcnas` packs the remaining SALU gaps to reach **3241 TFLOPS / 95.27% MFMA efficiency**.
+**The accumulators are pinned to AGPRs in the kernel.** Every `mfma_scaled` call passes `cd_regclass="a"` (see [a16w16 v7 §4.3](../a16w16/v7_sliceN/README.md)), so all three configurations run with the accumulators in AGPRs, 496 arch VGPRs and no in-loop `v_accvgpr_*` copies. `llir` then interleaves the loop to **3213 TFLOPS / 91.91%**, and `amdgcnas` packs the remaining SALU gaps to reach **3311 TFLOPS / 97.22% MFMA efficiency**.
+
+**`K` is a runtime argument.** With `K` as a `gl.constexpr`, the main loop runs once at the shortest K (512), LLVM straight-lines the kernel, and the epilogue then spills 16 VGPRs. With a runtime `K` it does not spill at any K. The changes outside the loop matter most there: together they take 27% off a K = 512 launch and 2.0% off a K = 16384 launch.
 
 The MFMA scheduler is part of the pinned Triton (the kernel passes `schedule_hint="mfma-schedule"` itself; `--schedule-hint ""` turns it off) and [amdgcnas](../../../../plugins/amdgcnas/README.md) is an out-of-tree plugin in this repo; see [gemm/README §2.1](../README.md#21-triton-build-the-mfma-scheduler-and-the-amdgcnas-plugin) for how to build Triton and enable them.
 

@@ -5,6 +5,85 @@ compiler / Triton evolution.
 
 ---
 
+## 2026-12-26 — Shorter epilogue, division-free tile mapping and start halves in the latest GEMMs
+
+The newest version of every GEMM (a16w16 v9, a8w8, a4w4 v1, and the 8-wave a16w16, a8w8 and
+a4w4 v2) does less work outside its hot loop, and changes which half of a tile each workgroup loads
+first. The hot loops are unchanged (the 8-wave a4w4 v2 gets two more scalar instructions), and the
+output is bit-identical to the previous kernels.
+
+- **Quadrant-major epilogue.** The last two K steps run quadrant by quadrant, and each quadrant is
+  stored before the next one starts, so the stores overlap the remaining MFMAs.
+- **VGPR results for the last K step** (4-wave kernels): `cd_regclass="v"` on the final MFMAs removes
+  every `v_accvgpr_mov`.
+- **C stored straight from the MFMA registers.** B's columns are loaded in a permuted order, so each
+  lane ends up with 8 consecutive C columns and the LDS round trip for C is gone. The 8-wave kernels
+  also stored each element from 4 warps, 3 of them out of range; they now issue 16 stores per wave
+  instead of 64.
+- **Write-through C stores** (`cache=".wt"`): no write-back at the end of the kernel.
+- **Tile mapping without a runtime division**: `get_pids_magic` in
+  [`common.py`](kernels/gemm/utils/common.py), with `get_pids` as the fallback.
+- **XCDs that share a tile start on different halves of it**: `get_half_starts` in the same file. Only
+  the start offsets change. It shortens the launches whose loop waits for memory, and the C stores on
+  larger grids.
+- **`K` is a runtime argument in a8w8 and a4w4 v1**, which keeps the new epilogue spill-free at the
+  shortest K.
+- **amdgcnas** keeps the operand separators it parsed. It used to re-join operands with commas, and
+  the assembler rejects `sc0, sc1`. Existing kernels assemble to the same bytes.
+
+The design is in [v9 §3.6, §3.7 and §4](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#36-tile-mapping-without-a-runtime-division).
+
+**Numbers.** One MI355X at its 1400 W power cap and default settings, Triton `gfx950-tutorial-v3.1`,
+M = N = 4096, with the method of the entry below. Both versions ran in the same rounds; medians of
+three runs (a16w16 v9 at K=16384 and 32768, a8w8 and 8-wave a16w16 at K=32768: 11 runs). Change in
+time per launch:
+
+| kernel | K=512 | 1024 | 2048 | 8192 | 16384 | 32768 |
+|---|---|---|---|---|---|---|
+| a16w16 v9 (bf16; fp16 from K=16384) | −16.5% | −11.0% | −7.0% | −1.6% | −1.1% | −15.8% |
+| a8w8 | −27.5% | −16.9% | −12.4% | −2.6% | −2.0% | −3.9% |
+| a4w4 v1 | — | −24.6% | −13.5% | −4.5% | −2.7% | −1.0% |
+| 8-wave a16w16 (bf16; fp16 from K=16384) | −22.3% | −13.1% | −8.8% | −2.5% | −1.3% | −15.0% |
+| 8-wave a8w8 | −38.9% | −29.0% | −18.5% | −6.6% | −4.3% | −5.6% |
+| 8-wave a4w4 v2 | — | −23.1% | −18.0% | −9.1% | −5.5% | −4.0% |
+
+The shorter prologue and epilogue save a fixed amount of work per workgroup, so the gain is largest
+at small K. At K=32768 most of it comes from the start halves, except in a4w4 v1. The headline rows,
+TFLOPS and in-loop MFMA efficiency (median of four traces; one trace scatters by a few points):
+
+| kernel, shape | before | now | TFLOPS | VGPRs / spills |
+|---|---|---|---|---|
+| a16w16 v9 `llir+amdgcnas`, fp16 K=8192 | 1519, 94.0% | 1529, 96.5% | +0.7% | 456 / 0 → 500 / 0 |
+| a16w16 v9 `llir+amdgcnas`, bf16 K=8192 | 1592, 95.0% | 1617, 96.1% | +1.6% | as fp16 |
+| a8w8 `llir+amdgcnas`, K=16384 | 3244, 96.5% | 3311, 97.2% | +2.1% | 448 / 0 → 496 / 0 |
+| a4w4 v1 `llir+amdgcnas`, K=32768 | 5573, 90.5% | 5628, 91.4% | +1.0% | 464 / 0 → 508 / 0 |
+| 8-wave a16w16, fp16 K=8192 | 1451, 97.9% | 1488, 98.3% | +2.6% | 242 / 0 → 249 / 0 |
+| 8-wave a16w16, bf16 K=8192 | 1534, 97.0% | 1573, 98.4% | +2.6% | as fp16 |
+| 8-wave a8w8, K=16384 | 3104, 97.5% | 3242, 98.3% | +4.4% | 256 / 8 → 252 / 0 |
+| 8-wave a4w4 v2, K=32768 | 4891, 97.8% | 5097, 97.9% | +4.2% | 244 / 0 → 256 / 0 |
+
+**fp16 at K=32768** gains the most of the long launches: v9 goes from 1317 to 1564 TFLOPS (in-loop
+MFMA efficiency 64% -> 94%) and the 8-wave kernel from 1307 to 1537 (67% -> 97%). This comes from the
+start halves. Without them the two kernels would be 2.2% and 1.1% slower than before at this shape,
+because the permuted B columns change which columns one `buffer_load` fetches.
+
+**Larger grids** (M×N), three runs each in the same rounds:
+
+| kernel, shortest K | 8192×4096 | 4096×8192 | 8192×8192 | 8192×8192, K=2048 |
+|---|---|---|---|---|
+| a16w16 v9, K=512 (bf16) | −18.8% | −12.5% | −13.9% | −3.0% |
+| a8w8, K=512 | −26.7% | −13.0% | −15.5% | −10.4% |
+| a4w4 v1, K=1024 | −28.0% | −15.8% | −16.9% | −12.0% |
+| 8-wave a16w16, K=512 (bf16) | −22.3% | −20.4% | −20.0% | −6.8% |
+| 8-wave a8w8, K=512 | −39.3% | −32.6% | −35.6% | −18.3% |
+| 8-wave a4w4 v2, K=1024 | −31.6% | −25.8% | −28.3% | −21.4% |
+
+The start halves matter most where M = 8192. Without them, a8w8, a4w4 v1 and a16w16 v9 would be up to
+14%, 8% and 5% *slower* than before on these grids, because the stores of all workgroups would reach
+only half of the memory channels at a time.
+
+---
+
 ## 2026-12-25 — One timing method for every `bench.py`, one Triton pin (`gfx950-tutorial-v3.1`)
 
 Every `bench.py`, `run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py` now times with

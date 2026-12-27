@@ -32,13 +32,14 @@ in its **own** double-buffered LDS allocation (`smemA_top/bot`, `smemB_left/righ
 | `local_load` | non-relaxed (separate allocs) | non-relaxed (separate allocs) |
 | Hot-loop scheduling | `warp_pipeline_stage` | MFMA scheduler + amdgcnas |
 | XCD PID remap | yes (v9-style) | yes |
+| XCDs that share a tile start on different halves | yes ([v9 §3.7](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#37-xcds-that-share-a-tile-start-on-different-halves)) | yes |
 
 ## 2. What changes from the 4-wave kernel
 
 The 8-wave kernel is the 4-wave `a16w16/v9` with **three deltas**. Everything else — the
 2×2 `[128×128]` quadrant slicing, the four separate double-buffered LDS allocations, the
-`mfma` / `local_load` / `buffer_load_to_shared` operations, and the XCD PID remap — carries
-over unchanged.
+`mfma` / `local_load` / `buffer_load_to_shared` operations, the XCD PID remap and the start
+halves — carries over unchanged.
 
 ### 2.1 Loop structure — the same region, restaged
 
@@ -114,24 +115,26 @@ MI355X, gfx950, 4096×4096, fp16, **no-AGPR** (`amdgpu-agpr-alloc=0,0` via `llvm
 Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back dispatches over rotating cold input
 sets, a 0.25 s warm-up then a 1 s window ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)),
 the median of three runs at the 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch
-in the middle of the window. This kernel (`scripts/collect_perf.py`) vs the 4-wave
+in the middle of the window, the median of four traces. The K=32768 rows and the 4-wave K=16384 row
+are medians of 11 runs. This kernel (`scripts/collect_perf.py`) vs the 4-wave
 [`intra_wave/v9`](../../intra_wave/a16w16/v9_beyond_hotloop/README.md) reference
 (`scripts/run_perf_table.py --configs llir+amdgcnas`):
 
 | K | this kernel TFLOPS | this kernel MFMA eff | `intra_wave/v9` TFLOPS | `intra_wave/v9` MFMA eff |
 |---|---|---|---|---|
-| 8192  | 1452 | 98.58% | **1515** | 95.21% |
-| 16384 | 1500 | 97.04% | **1522** | 95.30% |
-| 32768 | 1307 | 64.82% | 1320 | 64.61% |
+| 8192  | 1488 | 98.34% | **1529** | 96.49% |
+| 16384 | 1519 | 97.21% | **1553** | 94.99% |
+| 32768 | 1537 | 97.01% | **1564** | 94.25% |
 
-VGPRs / spills: this kernel **242 / 0**, `intra_wave/v9` **456 / 0**.
+VGPRs / spills: this kernel **249 / 0**, `intra_wave/v9` **500 / 0**.
 
-**The 4-wave route leads at K=8192 and 16384**, by **~4.3%** at K=8192 (1515 vs 1452) and
-**~1.4%** at 16384 (1522 vs 1500); at 32768 the two are level (1320 vs 1307, with this kernel's runs
-spreading by 5%). This kernel wins on
-loop MFMA efficiency at every K (98.58% vs 95.21% at K=8192, 97.04% vs 95.30% at 16384); at K=32768
-both fall away as the buffer-load stall sets in (64.82% vs 64.61%). (MFMA-eff is a
-single-dispatch ATT reading — treat the last digit as noise.)
+**The 4-wave route leads at all three**, by **~2.7%** at K=8192 (1529 vs 1488), **~2.3%** at 16384
+(1553 vs 1519) and **~1.8%** at 32768 (1564 vs 1537). At K=8192 this kernel has the higher loop
+MFMA efficiency (98.3% vs 96.5%), but at the 1400 W cap the GPU runs it at a lower clock (1561 vs
+1630 MHz). Both loops stay above 94% up to K=32768. (A single trace scatters by a few points, so
+treat the last digits as noise.)
+
+The start halves matter most at K=32768: without them, a launch of this kernel takes 19% longer.
 
 ### Trace (MI355X, K=8192)
 
@@ -176,8 +179,9 @@ patch needed, and it survives a Triton rebuild.
 
 - `matmul_kernel.py` — the kernel; exposes `a16w16_kernel` (the jit kernel),
   `matmul_kernel_only` / `matmul` (launch wrappers), `MIN_K`, `KERNEL_NAME`.
-- `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle) is imported from the shared
-  [`kernels/gemm/utils/common.py`](../../utils/common.py) (`bench.py` puts it on the path).
+- `get_pids_magic` / `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle) and `get_half_starts`
+  (start halves) are imported from the shared [`kernels/gemm/utils/common.py`](../../utils/common.py)
+  (`bench.py` puts it on the path).
 - `bench.py` — correctness + TFLOPS (graph-replay protocol, `scripts/graph_timer.py`) + `--rocprof` profiler mode.
 - Perf is collected with the shared [`scripts/collect_perf.py`](../../../../scripts/collect_perf.py)
   (`--kernel a16w16`); VMEM-latency counters with

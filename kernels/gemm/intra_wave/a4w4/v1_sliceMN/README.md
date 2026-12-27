@@ -60,7 +60,28 @@ This is the M+N slicing pattern from
 [a16w16/v8_sliceMN](../../a16w16/v8_sliceMN/README.md). It gives a more
 symmetric kernel with a more balanced `buffer_load` distribution across the
 four quadrants, which — as the a16w16 series shows — is more effective at large
-K (less per-quadrant register pressure, cleaner natural-pipeline epilogue).
+K (less per-quadrant register pressure).
+
+### 1.3 The epilogue and tile mapping of a16w16 v9
+
+The kernel also takes the changes of
+[a16w16/v9_beyond_hotloop](../../a16w16/v9_beyond_hotloop/README.md) outside the loop: the
+division-free tile mapping (§3.6 there), the start halves (§3.7 there: XCDs that share a tile load its
+two halves in opposite order), and the quadrant-major epilogue that stores C write-through, straight
+from the MFMA registers (§4 there). Three things differ from FP16:
+
+- **The B scale rows are permuted like the B columns.** The scales are contiguous along N and load
+  straight into LDS, 4 bytes per lane, so the permutation has to keep runs of 4 rows. It is written
+  with `//` and `%` on `n // 4`; with bit operations Triton's axis analysis loses the runs and the
+  load does not lower.
+- **The scales follow their tile.** A workgroup that starts on the second half of an A or B tile also
+  loads that half's scales first.
+- **`K` is a runtime argument.** With `K` as a `gl.constexpr`, the main loop runs once at the
+  shortest K (1024), LLVM straight-lines the kernel, and the epilogue then spills 24 VGPRs.
+
+These changes shorten a K = 1024 launch by 25%, a K = 8192 launch by 4% and a K = 32768 launch by
+1.0% (M = N = 4096). The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone
+take 23% off a launch.
 
 ## 2. Pipeline
 
@@ -78,17 +99,17 @@ Triton `gfx950-tutorial-v3.1`, 4096×4096×K: graph replay of back-to-back dispa
 rotating cold input sets (`randn` quantized to MXFP4), a 0.25 s warm-up then a 1 s window
 ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), the median of three runs on one
 MI355X at its 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch in the middle of
-the window:
+the window (`llir+amdgcnas`: the median of four traces):
 
 | Config (K=32768) | v0_sliceN | v1_sliceMN | v1 MFMA Eff. |
 |------------------|-----------|------------|--------------|
-| base | 4482 (16 spills) | 4769 | 67.8% |
-| llir | 4885 (28 spills) | 5384 | 83.0% |
-| llir+amdgcnas | 4988 (28 spills) | 5596 | 90.4% |
+| base | 4482 (16 spills) | 4721 | 65.3% |
+| llir | 4885 (28 spills) | 5442 | 83.3% |
+| llir+amdgcnas | 4988 (28 spills) | 5628 | 91.4% |
 
 Both versions pin their accumulators to AGPRs (`cd_regclass="a"` on every `mfma_scaled`), so
-every row runs with no `v_accvgpr_*` copies in the loop. `llir` is worth +12.9% on v1_sliceMN and
-`amdgcnas` another +3.9% and 7.4 points of MFMA efficiency, the largest amdgcnas gain in
+every row runs with no `v_accvgpr_*` copies in the loop. `llir` is worth +15.3% on v1_sliceMN and
+`amdgcnas` another +3.4% and 8.1 points of MFMA efficiency, the largest amdgcnas gain in
 the tutorial. With the accumulators pinned, v0_sliceN spills (outside the loop); v1_sliceMN's
 balanced M+N tiling does not.
 

@@ -131,7 +131,7 @@ Run from the repo root, with no compiler-plugin env vars set:
 ```bash
 python scripts/collect_perf.py --kernel a16w16 --K 8192  --dtype fp16
 python scripts/collect_perf.py --kernel a8w8   --K 16384
-python scripts/collect_perf.py --kernel a4w4   --version 1 --K 32768
+python scripts/collect_perf.py --kernel a4w4   --version 2 --K 32768
 ```
 
 Options: `--kernel {a16w16,a8w8,a4w4}`, `--M/--N/--K`, `--version`,

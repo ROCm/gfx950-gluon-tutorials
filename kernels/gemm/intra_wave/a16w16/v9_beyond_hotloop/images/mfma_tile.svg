@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 718" width="800" height="718" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" role="img" aria-label="One MFMA multiplies 16 rows of A by 16 columns of B over 32 values of K and gives a 16 by 16 tile of C. Lane 0 supplies row 0 of A and column 0 of B for K 0 to 7, and receives row 0, columns 0 to 3 of C: 8 of the 16 bytes that one store writes.">
+<rect x="0.5" y="0.5" width="799" height="717" rx="6" fill="#ffffff" stroke="#e2e2e2"/>
+<text x="466" y="22" text-anchor="start" style="font-size:15px;font-weight:600;fill:#1a1a1a">B: 32 values of K × 16 columns</text>
+<text x="490" y="58" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">0–3</text>
+<text x="538" y="58" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">4–7</text>
+<text x="586" y="58" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">8–11</text>
+<text x="634" y="58" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">12–15</text>
+<rect x="466" y="66" width="96" height="384" style="fill:#fbdcc4;stroke:none;stroke-width:1"/>
+<rect x="562" y="66" width="96" height="384" style="fill:#cfe0f7;stroke:none;stroke-width:1"/>
+<path d="M466 66V450M478 66V450M490 66V450M502 66V450M514 66V450M526 66V450M538 66V450M550 66V450M562 66V450M574 66V450M586 66V450M598 66V450M610 66V450M622 66V450M634 66V450M646 66V450M658 66V450M466 66H658M466 78H658M466 90H658M466 102H658M466 114H658M466 126H658M466 138H658M466 150H658M466 162H658M466 174H658M466 186H658M466 198H658M466 210H658M466 222H658M466 234H658M466 246H658M466 258H658M466 270H658M466 282H658M466 294H658M466 306H658M466 318H658M466 330H658M466 342H658M466 354H658M466 366H658M466 378H658M466 390H658M466 402H658M466 414H658M466 426H658M466 438H658M466 450H658" style="fill:none;stroke:#c9c9c9;stroke-width:0.7"/>
+<path d="M466 66h192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M466 162h192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M466 258h192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M466 354h192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M466 450h192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<text x="668" y="110" text-anchor="start" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 0 to 7</text>
+<text x="668" y="127" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 0 to 15,</text>
+<text x="668" y="143" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">one per column</text>
+<text x="668" y="206" text-anchor="start" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 8 to 15</text>
+<text x="668" y="223" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 16 to 31,</text>
+<text x="668" y="239" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">one per column</text>
+<text x="668" y="302" text-anchor="start" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 16 to 23</text>
+<text x="668" y="319" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 32 to 47,</text>
+<text x="668" y="335" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">one per column</text>
+<text x="668" y="398" text-anchor="start" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 24 to 31</text>
+<text x="668" y="415" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 48 to 63,</text>
+<text x="668" y="431" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">one per column</text>
+<text x="58" y="446" text-anchor="start" style="font-size:15px;font-weight:600;fill:#1a1a1a">A: 16 rows × 32 values of K</text>
+<text x="52" y="483.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">0</text>
+<text x="52" y="495.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">1</text>
+<text x="52" y="507.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">2</text>
+<text x="52" y="519.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">3</text>
+<text x="52" y="531.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">4</text>
+<text x="52" y="543.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">5</text>
+<text x="52" y="555.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">6</text>
+<text x="52" y="567.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">7</text>
+<text x="52" y="579.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">8</text>
+<text x="52" y="591.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">9</text>
+<text x="52" y="603.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">10</text>
+<text x="52" y="615.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">11</text>
+<text x="52" y="627.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">12</text>
+<text x="52" y="639.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">13</text>
+<text x="52" y="651.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">14</text>
+<text x="52" y="663.5" text-anchor="end" style="font-size:10px;font-weight:400;fill:#5f5f5f">15</text>
+<rect x="58" y="474" width="384" height="192" style="fill:#f0f0f0;stroke:none;stroke-width:1"/>
+<path d="M58 474V666M70 474V666M82 474V666M94 474V666M106 474V666M118 474V666M130 474V666M142 474V666M154 474V666M166 474V666M178 474V666M190 474V666M202 474V666M214 474V666M226 474V666M238 474V666M250 474V666M262 474V666M274 474V666M286 474V666M298 474V666M310 474V666M322 474V666M334 474V666M346 474V666M358 474V666M370 474V666M382 474V666M394 474V666M406 474V666M418 474V666M430 474V666M442 474V666M58 474H442M58 486H442M58 498H442M58 510H442M58 522H442M58 534H442M58 546H442M58 558H442M58 570H442M58 582H442M58 594H442M58 606H442M58 618H442M58 630H442M58 642H442M58 654H442M58 666H442" style="fill:none;stroke:#c9c9c9;stroke-width:0.7"/>
+<path d="M58 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M154 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M250 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M346 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M442 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<text x="106" y="466" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 0 to 7</text>
+<text x="106" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 0 to 15</text>
+<text x="202" y="466" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 8 to 15</text>
+<text x="202" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 16 to 31</text>
+<text x="298" y="466" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 16 to 23</text>
+<text x="298" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 32 to 47</text>
+<text x="394" y="466" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">K 24 to 31</text>
+<text x="394" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes 48 to 63</text>
+<text x="250" y="700" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">one lane per row</text>
+<rect x="466" y="474" width="96" height="192" style="fill:#fbdcc4;stroke:none;stroke-width:1"/>
+<rect x="562" y="474" width="96" height="192" style="fill:#cfe0f7;stroke:none;stroke-width:1"/>
+<path d="M466 474V666M478 474V666M490 474V666M502 474V666M514 474V666M526 474V666M538 474V666M550 474V666M562 474V666M574 474V666M586 474V666M598 474V666M610 474V666M622 474V666M634 474V666M646 474V666M658 474V666M466 474H658M466 486H658M466 498H658M466 510H658M466 522H658M466 534H658M466 546H658M466 558H658M466 570H658M466 582H658M466 594H658M466 606H658M466 618H658M466 630H658M466 642H658M466 654H658M466 666H658" style="fill:none;stroke:#c9c9c9;stroke-width:0.7"/>
+<path d="M466 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M514 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M562 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M610 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<path d="M658 474v192" style="fill:none;stroke:#1a1a1a;stroke-width:1.4"/>
+<text x="490" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes</text>
+<text x="490" y="699" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">0–15</text>
+<text x="538" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes</text>
+<text x="538" y="699" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">16–31</text>
+<text x="586" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes</text>
+<text x="586" y="699" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">32–47</text>
+<text x="634" y="683" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">lanes</text>
+<text x="634" y="699" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">48–63</text>
+<text x="668" y="504" text-anchor="start" style="font-size:15px;font-weight:600;fill:#1a1a1a">C: 16 × 16</text>
+<text x="668" y="526" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">Each lane gets</text>
+<text x="668" y="543" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">4 consecutive</text>
+<text x="668" y="560" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">columns of one row.</text>
+<rect x="58" y="474" width="384" height="12" style="fill:none;stroke:#1a1a1a;stroke-width:2.6"/>
+<rect x="466" y="66" width="48" height="384" style="fill:none;stroke:#1a1a1a;stroke-width:2.6"/>
+<rect x="466" y="474" width="48" height="12" style="fill:#cf6a1a;stroke:#1a1a1a;stroke-width:2.6"/>
+<rect x="16" y="14" width="410" height="376" rx="6" style="fill:#fafafa;stroke:#c9c9c9;stroke-width:1"/>
+<text x="34" y="42" text-anchor="start" style="font-size:15px;font-weight:600;fill:#1a1a1a">What one lane holds: lane 0</text>
+<text x="34" y="67" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">From A: row 0, K 0 to 7</text>
+<rect x="34" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="49" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">0</text>
+<rect x="66" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="81" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">1</text>
+<rect x="98" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="113" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">2</text>
+<rect x="130" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="145" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">3</text>
+<rect x="162" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="177" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">4</text>
+<rect x="194" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="209" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">5</text>
+<rect x="226" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="241" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">6</text>
+<rect x="258" y="76" width="30" height="26" rx="3" style="fill:#f0f0f0;stroke:#9a9a9a;stroke-width:1.2"/>
+<text x="273" y="93.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">7</text>
+<text x="300" y="93.5" text-anchor="start" style="font-size:13px;font-weight:400;fill:#5f5f5f">16 bytes</text>
+<text x="34" y="131" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">From B: column 0, K 0 to 7</text>
+<rect x="34" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="49" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">0</text>
+<rect x="66" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="81" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">1</text>
+<rect x="98" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="113" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">2</text>
+<rect x="130" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="145" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">3</text>
+<rect x="162" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="177" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">4</text>
+<rect x="194" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="209" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">5</text>
+<rect x="226" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="241" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">6</text>
+<rect x="258" y="140" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="273" y="157.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">7</text>
+<text x="300" y="157.5" text-anchor="start" style="font-size:13px;font-weight:400;fill:#5f5f5f">16 bytes</text>
+<text x="34" y="195" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">After the MFMA, of C: row 0, columns 0 to 3</text>
+<rect x="34" y="204" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="49" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">0</text>
+<rect x="66" y="204" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="81" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">1</text>
+<rect x="98" y="204" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="113" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">2</text>
+<rect x="130" y="204" width="30" height="26" rx="3" style="fill:#fbdcc4;stroke:#cf6a1a;stroke-width:1.2"/>
+<text x="145" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#1a1a1a">3</text>
+<rect x="162" y="204" width="30" height="26" rx="3" style="fill:none;stroke:#cf6a1a;stroke-width:1.2;stroke-dasharray:4 3"/>
+<text x="177" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">4</text>
+<rect x="194" y="204" width="30" height="26" rx="3" style="fill:none;stroke:#cf6a1a;stroke-width:1.2;stroke-dasharray:4 3"/>
+<text x="209" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">5</text>
+<rect x="226" y="204" width="30" height="26" rx="3" style="fill:none;stroke:#cf6a1a;stroke-width:1.2;stroke-dasharray:4 3"/>
+<text x="241" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">6</text>
+<rect x="258" y="204" width="30" height="26" rx="3" style="fill:none;stroke:#cf6a1a;stroke-width:1.2;stroke-dasharray:4 3"/>
+<text x="273" y="221.5" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">7</text>
+<text x="300" y="221.5" text-anchor="start" style="font-size:13px;font-weight:600;fill:#1a1a1a">8 of 16 bytes</text>
+<text x="34" y="258" text-anchor="start" style="font-size:13px;font-weight:600;fill:#1a1a1a">One store writes 16 bytes: 8 consecutive columns</text>
+<text x="34" y="277" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">(2 bytes each) from one lane. Columns 4 to 7 are in</text>
+<text x="34" y="296" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">lane 16, so this tile gives each lane half a store.</text>
+<text x="34" y="332" text-anchor="start" style="font-size:13px;font-weight:400;fill:#5f5f5f">The thick outline: these 4 results use row 0 of A and</text>
+<text x="34" y="351" text-anchor="start" style="font-size:13px;font-weight:400;fill:#5f5f5f">columns 0 to 3 of B. A column of C depends only on</text>
+<text x="34" y="370" text-anchor="start" style="font-size:13px;font-weight:400;fill:#5f5f5f">the same column of B.</text>
+</svg>

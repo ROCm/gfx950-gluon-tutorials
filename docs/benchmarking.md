@@ -25,9 +25,9 @@ TRITON_AMDGCNAS_PLUGIN=1 python bench.py --version 9 --K 8192 --dtype fp16   # 0
 ```
 
 ```
-[v9_beyond_hotloop 4096x4096x8192 fp16] 181.44 us/dispatch, 1515.0 TFLOPS (87.5% of peak at the measured clock)
-    clock 1651 MHz (XCDs 1626-1677), 1400 W, busy 100%, power-limited 100% of the window
-    segments 180.80-182.11 us, drift +0.12%; 60 replays x 96 dispatches in 1.05 s after 0.25 s warm-up
+[v9_beyond_hotloop 4096x4096x8192 fp16] 179.77 us/dispatch, 1529.1 TFLOPS (89.5% of peak at the measured clock)
+    clock 1630 MHz (XCDs 1595-1659), 1400 W, busy 100%, power-limited 100% of the window
+    segments 178.39-180.49 us, drift -0.13%; 60 replays x 96 dispatches in 1.04 s after 0.25 s warm-up
     8 sets x 160 MiB (randn); GPU 0000:xx:00.0 s/n ...
     checks: all 10 passed
 RESULT {...}
@@ -65,7 +65,7 @@ Rule 7's percentage is the measured TFLOPS over the dense MFMA peak at the measu
   fp8 and 16,384 for MXFP4 (256 CUs at 2.4 GHz give the MI355X's 2.5, 5.0 and 10.1 PFLOPS); on
   gfx942 it is 2,048 and 4,096.
 
-For the result in §1: 1515.0 / (256 x 1651 MHz x 4096) = 1515.0 / 1731.2 TFLOPS = 87.5%.
+For the result in §1: 1529.1 / (256 x 1630 MHz x 4096) = 1529.1 / 1709.2 TFLOPS = 89.5%.
 
 Two more choices follow the same reasoning:
 
@@ -167,16 +167,16 @@ The figure is one such run on MI355X (1400 W power cap), with the states of the 
 marked. Its time axis is logarithmic, so that the first milliseconds show; `run_timeline.py` draws
 the same data on a linear and a logarithmic axis, and adds the cycles per dispatch. There is one
 dot per dispatch, and dispatches come at a steady ~5 per ms, so on the logarithmic axis the later
-states hold far more dots: 5 in state 1, ~200 in state 3, ~5,500 in the window.
+states hold far more dots: 6 in state 1, ~200 in state 3, ~5,600 in the window.
 
 ![Dispatch time, GFX clock and socket power of a16w16 v9 over the first 2 s from an idle GPU, with six states marked](images/timeline_a16w16_v9.png)
 
-| # | After the first dispatch | What happens (a16w16 v9, 4096x4096x8192 fp16) | Kernel time (settled level: 180.6 us) |
+| # | After the first dispatch | What happens (a16w16 v9, 4096x4096x8192 fp16) | Kernel time (settled level: 178.3 us) |
 |---|---|---|---|
-| 1 | 0 to ~1 ms | idle point: the firmware's clock limit is still the idle 2.4 GHz | 186-190 us, ~4% above the settled level |
-| 2 | ~1 to ~10 ms | the dip: the firmware cuts the clock limit to ~1.45 GHz, the clock falls to ~1.2 GHz and the power to ~900 W, well below the cap | up to 37% slower (248 us at ~4 ms; 37-47% in three runs) |
+| 1 | 0 to ~1 ms | idle point: the firmware's clock limit is still the idle 2.4 GHz | 186-189 us, ~5% above the settled level |
+| 2 | ~1 to ~10 ms | the dip: the firmware cuts the clock limit to ~1.4 GHz, the clock falls to ~1.1 GHz and the power to ~900 W, well below the cap | up to 44% slower (257 us at ~3 ms; 43-47% in three runs) |
 | 3 | 10 to 50 ms | recovery: the firmware raises the limit again, and the clock rises to ~1.6 GHz and the power to the cap | from ~9% slower at 10-20 ms to 1-2% at 30-50 ms |
-| 4 | 50 to 250 ms | nearly settled: from 0.1 s on, every headline kernel is within ~1% of its level in the window, except the inter-wave a4w4 v2 GEMM (1-2% slower) | v9 0.5-1.4% slower at 50-100 ms, then within 1%; **not measured: the warm-up** |
+| 4 | 50 to 250 ms | nearly settled: from 0.1 s on, every headline kernel is within ~1% of its level in the window, except the inter-wave a4w4 v2 GEMM (1-2% slower) | v9 within 1% from 50 ms on; **not measured: the warm-up** |
 | 5 | 0.25 to 1.25 s | settled: power at the cap | **the measurement window**: within 0.6% of the level at 1.5-2 s for the published headline kernels, except the inter-wave a4w4 v2 GEMM (1.1%) |
 | 6 | 1.25 to 2 s | the rest of the timeline run | the settled level (dashed line): the median of the run's last 0.5 s |
 
@@ -225,7 +225,7 @@ window (`graph_timer.att_dispatch`). Dispatch 15 ran at 1.1-1.3 GHz, because the
 draws in its first 2 ms makes the firmware cut the clock limit to ~1.45 GHz. In the window it runs
 at ~1.65 GHz, and that matters for the cycle counts: memory latency is fixed in nanoseconds (the
 memory and fabric clocks have one level each), so at the higher clock more of it shows up as
-stall cycles. For a16w16 v9 the in-loop MFMA efficiency is ~98% at dispatch 15 and ~95% in the
+stall cycles. For a16w16 v9 the in-loop MFMA efficiency is ~98% at dispatch 15 and 95-97% in the
 window, with inputs read from memory; with inputs that stay in the 256 MiB cache it stays ~98% at
 any clock.
 
