@@ -32,7 +32,7 @@ in its **own** double-buffered LDS allocation (`smemA_top/bot`, `smemB_left/righ
 | `local_load` | non-relaxed (separate allocs) | non-relaxed (separate allocs) |
 | Hot-loop scheduling | `warp_pipeline_stage` | MFMA scheduler + amdgcnas |
 | XCD PID remap | yes (v9-style) | yes |
-| XCDs that share a tile start on different halves | yes ([v9 §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-xcds-that-share-a-tile-start-on-different-halves)) | yes |
+| XCDs that share a tile start on different halves | yes ([v9 §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)) | yes |
 
 ## 2. What changes from the 4-wave kernel
 

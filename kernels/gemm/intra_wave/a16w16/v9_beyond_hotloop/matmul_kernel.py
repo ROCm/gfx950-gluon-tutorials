@@ -80,7 +80,7 @@ def v9_beyond_hotloop(
        magic number (get_pids_magic).
     2. Workgroups on different XCDs that share an A or B tile load its two halves in opposite order
        (get_half_starts, README section 6).
-    3. A shorter epilogue (README section 5):
+    3. A shorter epilogue (README section 4):
        - quadrant-major order: each 128x128 quadrant finishes its last two K steps and is
          stored before the next quadrant starts, so stores overlap the remaining MFMAs;
        - the last K step's MFMAs write VGPRs (cd_regclass="v"), so no AGPR->VGPR copies sit
@@ -364,7 +364,7 @@ def v9_beyond_hotloop(
         a_base += BLOCK_K * stride_ak * 2
         b_base += BLOCK_K * stride_bk * 2
 
-    ## Epilogue (README section 5).
+    ## Epilogue (README section 4).
     ## Store layout: the MFMA accumulator layout with its N bits relabeled by tau, so each lane
     ## holds 8 consecutive C columns (register bits n1 n2 n4) and stores them as one 16 B write.
     ## Converting the relabeled accumulator to it moves no data (see _unpermute_n).

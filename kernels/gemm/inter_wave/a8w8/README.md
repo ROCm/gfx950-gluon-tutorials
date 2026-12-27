@@ -48,11 +48,11 @@ from the async-copy write (AC) by allocation — the loads stay plain (non-relax
 no extra `s_barrier`. The hot loop runs at ~97% MFMA efficiency, and the
 whole kernel is **spill-free** at 252 VGPRs: the epilogue finishes and stores one `[128×128]`
 quadrant at a time, straight from the MFMA registers
-([`a16w16/v9` §5](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#5-the-epilogue)), so the four
+([`a16w16/v9` §4](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#4-a-shorter-epilogue)), so the four
 accumulators and the store path fit in the 256-VGPR budget.
 
 XCDs that share an A or B tile start on different halves of it
-([`a16w16/v9` §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-xcds-that-share-a-tile-start-on-different-halves)).
+([`a16w16/v9` §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)).
 At M = N = 4096 this alone adds 2.4% TFLOPS at K = 512 and 3.2% at K = 32768; at
 M = N = 8192, K = 512 it adds 29%.
 

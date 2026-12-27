@@ -122,7 +122,7 @@ def get_pids_magic(
     instruction, that compiles to a reciprocal-and-correct sequence at the start of every workgroup.
     Here the quotient comes from a multiply-high by MAGIC = group_div_magic(M, N, BM, BN,
     GROUP_SIZE_M), computed once on the host. Every group is full, so the remaining divisions are by
-    the constexpr GROUP_SIZE_M (see the v9 README, section 4).
+    the constexpr GROUP_SIZE_M (see the v9 README, section 3).
     """
     pid = gl.program_id(axis=0)
     num_pid_n = gl.cdiv(N, BN)

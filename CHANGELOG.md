@@ -31,7 +31,7 @@ output is bit-identical to the previous kernels.
 - **amdgcnas** keeps the operand separators it parsed. It used to re-join operands with commas, and
   the assembler rejects `sc0, sc1`. Existing kernels assemble to the same bytes.
 
-The design is in [v9 §4, §5 and §6](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#4-optimize-the-prologue).
+The design is in [v9 §3, §4 and §6](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#3-a-shorter-prologue).
 
 **Numbers.** One MI355X at its 1400 W power cap and default settings, Triton `gfx950-tutorial-v3.1`,
 M = N = 4096, with the method of the entry below. Both versions ran in the same rounds; medians of
@@ -81,6 +81,9 @@ shape, because the permuted B columns change which columns one `buffer_load` fet
 The start halves matter most where M = 8192. Without them, a8w8, a4w4 v1 and a16w16 v9 would lose up
 to 12%, 7% and 5% of their earlier TFLOPS on these grids, because the stores of all workgroups would reach
 only half of the memory channels at a time.
+
+The a16w16 v9 README now compares v9 with v8 in one chart (bf16, M = N = 4096 and 8192, K = 512 to
+65536). Its L2 counter table is re-measured: v8 5.28M -> 4.85M misses per launch, v9 4.10M -> 3.17M.
 
 ---
 
@@ -380,7 +383,7 @@ a16w16 FP16; a8w8 **3417**, a4w4 v1 **5815**, BF16 v9 **1694**, `fmha_v4` **1289
 - **FP fusion is off by default upstream** ([#11270](https://github.com/triton-lang/triton/pull/11270)).
   The attention kernels compile to the same code either way, and their error against the fp32
   reference is unchanged.
-- **Not re-measured:** the L2 counter table in `a16w16/v9_beyond_hotloop` §3.5, and the
+- **Not re-measured:** the L2 counter table in `a16w16/v9_beyond_hotloop` §5.5, and the
   head-barrier experiment of the 2026-09-03 refresh (attention cause 3).
 
 ## 2026-09-26 — Re-pin to `gfx950-tutorial-v2.2`
@@ -466,7 +469,7 @@ than 4% against v2.1.
   measured the same day, v1 led at K >= 16384: v2 is power-bound and loses more on a slower part.
 - **Pinned kernels spill a little outside the loop:** a16w16 v7 8 registers, a4w4 v0 16 (`base`)
   and 28 (`llir`), with no scratch access in the loop.
-- **Not re-measured:** the L2 counter table in `a16w16/v9_beyond_hotloop` §3.5, a memory-access
+- **Not re-measured:** the L2 counter table in `a16w16/v9_beyond_hotloop` §5.5, a memory-access
   property of the kernel that the pin does not change.
 
 ## 2026-09-03 — Performance refresh on `gfx950-tutorial-v2.1` (plain rocprofv3)

@@ -401,7 +401,7 @@ def a8w8_kernel(
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
     # One offset tensor within a quadrant, plus one pointer per quadrant, computed right before its
-    # store (a16w16/v9 README section 5).
+    # store (a16w16/v9 README section 4).
     c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
     ## Iterations iterMax - 2 and iterMax - 1, quadrant-major: each quadrant runs both K steps and

@@ -66,9 +66,9 @@ K (less per-quadrant register pressure).
 
 The kernel also takes the changes of
 [a16w16/v9_beyond_hotloop](../../a16w16/v9_beyond_hotloop/README.md) outside the loop: the
-division-free tile mapping (§4 there), the start halves (§6 there: XCDs that share a tile load its
+division-free tile mapping (§3 there), the start halves (§6 there: XCDs that share a tile load its
 two halves in opposite order), and the quadrant-major epilogue that stores C write-through, straight
-from the MFMA registers (§5 there). Three things differ from FP16:
+from the MFMA registers (§4 there). Three things differ from FP16:
 
 - **The B scale rows are permuted like the B columns.** The scales are contiguous along N and load
   straight into LDS, 4 bytes per lane, so the permutation has to keep runs of 4 rows. It is written

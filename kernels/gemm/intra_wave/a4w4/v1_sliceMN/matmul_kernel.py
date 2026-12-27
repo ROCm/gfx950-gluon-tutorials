@@ -246,8 +246,8 @@ def v1_sliceMN(
         dot_b_layout, [BLOCK_N // 2, BLOCK_K // SCALE_GROUP_SIZE]
     )
 
-    # Store layout: the MFMA accumulator layout with its N bits relabeled by tau (a16w16/v9 README
-    # section 4), so each lane holds 8 consecutive C columns and stores them as one 16 B write.
+    # Store layout: the MFMA accumulator layout with its N bits relabeled by tau (_unpermute_n), so
+    # each lane holds 8 consecutive C columns and stores them as one 16 B write.
     gStoreLayoutC: gl.constexpr = gl.DistributedLinearLayout(
         reg_bases=[[0, 1], [0, 2], [0, 4], [0, 64], [32, 0], [64, 0]],
         lane_bases=[[1, 0], [2, 0], [4, 0], [8, 0], [0, 8], [0, 16]],
@@ -633,7 +633,7 @@ def v1_sliceMN(
     # v_accvgpr_mov.
     c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
-    # Iterations iterMax - 2 and iterMax - 1, quadrant-major (a16w16/v9 README section 5): each
+    # Iterations iterMax - 2 and iterMax - 1, quadrant-major (a16w16/v9 README section 4): each
     # quadrant runs both K steps and is stored before the next quadrant starts, so the stores overlap
     # the remaining MFMAs. The last K step's MFMAs write VGPRs (cd_regclass="v"); C is stored
     # write-through (".wt").

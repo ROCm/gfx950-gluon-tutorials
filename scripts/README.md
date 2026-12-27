@@ -26,6 +26,7 @@ The first group drives the GEMM kernels; the second belongs to
 | [`install_att_decoder.sh`](#install_att_decodersh) | fetch the ROCm 7.0-style ATT trace decoder |
 | [`occ.sh`](#occsh) | occupancy / register usage for a compiled kernel |
 | [`gen_performance_chart.py`](#gen_performance_chartpy) | regenerate the a16w16 v0→v9 performance chart |
+| [`plot_v8_v9.py`](#plot_v8_v9py) | regenerate the TFLOPS-against-K chart of a16w16 v8 and v9 |
 | [`plot_perf_summary.py`](#plot_perf_summarypy) | regenerate the GEMM 4-wave-vs-8-wave summary chart |
 | [`plot_scheduling_models.py`](#plot_scheduling_modelspy) | regenerate the three scheduling-model diagrams in `gemm/README.md` |
 | [`plot_maturity_radar.py`](#plot_maturity_radarpy) | regenerate the optimization-maturity radar in each GEMM kernel README |
@@ -153,6 +154,12 @@ waves-per-EU. Assumes a CDNA target.
 Regenerates `kernels/gemm/intra_wave/a16w16/images/performance_chart.png` — the v0 → v9
 optimization-journey chart. Bars are TFLOPS (left axis), the red line is MFMA efficiency (right
 axis), one bar per version. The numbers are a table inside the script; edit it when they change.
+
+## plot_v8_v9.py
+
+Regenerates `kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/images/v8_v9_tflops.svg` — TFLOPS of
+a16w16 v8 and v9 against K, for M = N = 4096 and 8192 in bf16. The numbers are tables inside the
+script; edit them when they change.
 
 ## plot_perf_summary.py
 

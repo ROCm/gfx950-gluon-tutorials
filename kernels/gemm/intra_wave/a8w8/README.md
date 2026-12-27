@@ -124,7 +124,7 @@ This kernel incorporates all optimizations from the a16w16 tutorial series:
 - **Loop unrolling by 2** — Eliminates per-iteration buffer index computation; uses pre-computed `_next` offsets so `a_base`/`b_base` advance by 2×BLOCK_K once per unrolled iteration
 - **3-stage pipeline** — Overlaps global loads (`buffer_load_to_lds`), LDS loads (`ds_read`), and MFMA compute
 - **Division-free tile mapping** — A magic number computed on the host replaces the runtime division in the PID mapping
-- **Start halves** — XCDs that share an A or B tile load its two halves in opposite order ([v9 §6](../a16w16/v9_beyond_hotloop/README.md#6-xcds-that-share-a-tile-start-on-different-halves)). At M = N = 4096 this alone adds 2.9% TFLOPS at K = 512 and 4.5% at K = 32768; at M = N = 8192, K = 512 it adds 35%
+- **Start halves** — XCDs that share an A or B tile load its two halves in opposite order ([v9 §6](../a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)). At M = N = 4096 this alone adds 2.9% TFLOPS at K = 512 and 4.5% at K = 32768; at M = N = 8192, K = 512 it adds 35%
 - **Quadrant-major epilogue** — Each quadrant runs its last two K steps and is stored before the next one starts, so the stores overlap the remaining MFMAs. The last MFMAs write VGPRs, and permuted B columns let each lane store C straight from the MFMA registers, write-through
 
 For detailed explanations of these techniques, refer to the corresponding versions in `a16w16/`:

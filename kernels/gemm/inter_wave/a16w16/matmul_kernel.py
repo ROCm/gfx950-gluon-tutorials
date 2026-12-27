@@ -322,7 +322,7 @@ def a16w16_kernel(
     c_tr_base = c_base + m_top * stride_cm + n_right * stride_cn
     c_br_base = c_base + m_bot * stride_cm + n_right * stride_cn
 
-    # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 5): each quadrant
+    # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 4): each quadrant
     # runs both K steps and is stored before the next quadrant starts, so the stores overlap the
     # remaining MFMAs. Order tl, tr, bl, br. C is stored write-through (".wt").
     l_idx = (iterMax - 2) % 2
