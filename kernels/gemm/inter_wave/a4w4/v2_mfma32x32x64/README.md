@@ -43,7 +43,7 @@ halves and the quadrant-major epilogue of [`a16w16/v9`](../../../intra_wave/a16w
   This matters with write-through stores: 32 B pieces cost 25% of the TFLOPS at K=8192.
 - The scales of both B halves are loaded in one copy, so a workgroup that starts on the right half
   swaps the two 128-row halves in the row offsets. The start halves add two scalar instructions to the
-  hot loop. At M = N = 8192, K = 1024 they add 25% TFLOPS.
+  hot loop. At M = N = 8192, K = 1024 they add 10% TFLOPS.
 
 ## 2. Why 32×32×64 — the ds co-issue window
 

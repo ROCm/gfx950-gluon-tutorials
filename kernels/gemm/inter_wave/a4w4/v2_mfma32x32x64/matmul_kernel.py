@@ -40,7 +40,14 @@ coalesce because there tileN=128 == the warp's N-span, so no gap.)
 import torch
 import triton
 import triton.language as tl
-from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
+from common import (
+    get_half_starts,
+    get_pids,
+    get_pids_blocks,
+    get_pids_magic,
+    group_div_magic,
+    tile_block,
+)
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.experimental.gluon.language.amd import warp_pipeline_stage
@@ -140,12 +147,15 @@ def v2_mfma32x32x64(
     NUM_XCDS: gl.constexpr,
     GROUP_SIZE_M: gl.constexpr,
     USE_MAGIC: gl.constexpr,
+    TILE_BLOCK: gl.constexpr,
 ):
     SCALE_GROUP_SIZE: gl.constexpr = 32
     NG: gl.constexpr = BLOCK_K // SCALE_GROUP_SIZE  # scale groups along K = 8
     HN: gl.constexpr = BLOCK_N // 2  # 128
 
-    if USE_MAGIC:
+    if TILE_BLOCK is not None:
+        pid_m, pid_n = get_pids_blocks(N, MAGIC, BLOCK_N, NUM_XCDS, GROUP_SIZE_M, TILE_BLOCK)
+    elif USE_MAGIC:
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
@@ -617,7 +627,9 @@ def matmul_kernel_only(a, b, a_scales, b_scales, c):
     grid_n = triton.cdiv(N, BLOCK_N)
     GRID_MN = grid_m * grid_n
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
-    MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
+    # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.
+    TILE_BLOCK = tile_block(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
+    MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, TILE_BLOCK or GROUP_SIZE_M)
     v2_mfma32x32x64[(GRID_MN,)](
         a,
         b,
@@ -647,6 +659,7 @@ def matmul_kernel_only(a, b, a_scales, b_scales, c):
         NUM_XCDS=NUM_XCDS,
         GROUP_SIZE_M=GROUP_SIZE_M,
         USE_MAGIC=MAGIC is not None,
+        TILE_BLOCK=TILE_BLOCK,
         num_warps=NUM_WARPS,
         # Forbid AGPRs: f32 accumulators write VGPRs directly (packs tighter, no spills).
         llvm_fn_attrs=(("amdgpu-agpr-alloc", "0,0"),),

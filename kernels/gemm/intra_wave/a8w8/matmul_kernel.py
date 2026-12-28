@@ -24,7 +24,14 @@
 
 import torch
 import triton
-from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
+from common import (
+    get_half_starts,
+    get_pids,
+    get_pids_blocks,
+    get_pids_magic,
+    group_div_magic,
+    tile_block,
+)
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
@@ -70,6 +77,7 @@ def a8w8_kernel(
     NUM_XCDS: gl.constexpr,
     GROUP_SIZE_M: gl.constexpr,  #
     USE_MAGIC: gl.constexpr,
+    TILE_BLOCK: gl.constexpr,
 ):
     """
     Slice both M and N with loop unrolling (factor 2). Same structure as
@@ -91,7 +99,9 @@ def a8w8_kernel(
     advance by 2*BLOCK_K once per unrolled iteration.
     """
 
-    if USE_MAGIC:
+    if TILE_BLOCK is not None:
+        pid_m, pid_n = get_pids_blocks(N, MAGIC, BLOCK_N, NUM_XCDS, GROUP_SIZE_M, TILE_BLOCK)
+    elif USE_MAGIC:
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
@@ -485,7 +495,9 @@ def matmul(a, b, schedule_hint="mfma-schedule", c=None):
     NUM_XCDS = 8
     GROUP_SIZE_M = 4
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
-    MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
+    # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.
+    TILE_BLOCK = tile_block(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
+    MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, TILE_BLOCK or GROUP_SIZE_M)
     a8w8_kernel[grid](
         a,
         b,
@@ -507,6 +519,7 @@ def matmul(a, b, schedule_hint="mfma-schedule", c=None):
         NUM_XCDS=NUM_XCDS,
         GROUP_SIZE_M=GROUP_SIZE_M,
         USE_MAGIC=MAGIC is not None,
+        TILE_BLOCK=TILE_BLOCK,
         num_warps=num_warps,
         schedule_hint=schedule_hint,
     )

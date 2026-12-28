@@ -60,7 +60,7 @@ The larger question this repository asks is **where the scheduling intelligence 
 
 ```
 gemm/
-├── utils/                                # shared helpers (get_pids, get_pids_magic, get_half_starts), used by both routes
+├── utils/                                # shared helpers (get_pids, get_pids_magic, get_pids_blocks, get_half_starts), used by both routes
 ├── intra_wave/                            # 4-wave — compiler interleaves MFMA + loads (MFMA sched + amdgcnas)
 │   ├── a16w16/                            # FP16/BF16 — the v0→v9 optimization journey (start here)
 │   │   ├── v0_naive/                      #   baseline: explicit layouts, correctness-first

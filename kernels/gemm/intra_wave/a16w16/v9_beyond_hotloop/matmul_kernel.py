@@ -24,7 +24,14 @@
 
 import torch
 import triton
-from common import get_half_starts, get_pids, get_pids_magic, group_div_magic
+from common import (
+    get_half_starts,
+    get_pids,
+    get_pids_blocks,
+    get_pids_magic,
+    group_div_magic,
+    tile_block,
+)
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
@@ -68,6 +75,7 @@ def v9_beyond_hotloop(
     NUM_XCDS: gl.constexpr,
     GROUP_SIZE_M: gl.constexpr,  #
     USE_MAGIC: gl.constexpr,
+    TILE_BLOCK: gl.constexpr,
 ):
     """
     Beyond the hot loop: L2 locality + interleaved epilogue on top of v8_sliceMN.
@@ -78,6 +86,9 @@ def v9_beyond_hotloop(
     1. XCD-aware PID remapping + GROUP_SIZE_M workgroup swizzling for L2 cache locality.
        With USE_MAGIC the mapping's runtime division becomes a multiply by a host-computed
        magic number (get_pids_magic).
+       With TILE_BLOCK, tiles are handed out in blocks of 16x16 on grids with more than 16 rows of
+       tiles, so that 256 workgroups that run together cover one block (get_pids_blocks, README
+       section 6.2).
     2. Workgroups on different XCDs that share an A or B tile load its two halves in opposite order
        (get_half_starts, README section 6).
     3. A shorter epilogue (README section 4):
@@ -92,7 +103,9 @@ def v9_beyond_hotloop(
          written back after the last workgroup.
     """
 
-    if USE_MAGIC:
+    if TILE_BLOCK is not None:
+        pid_m, pid_n = get_pids_blocks(N, MAGIC, BLOCK_N, NUM_XCDS, GROUP_SIZE_M, TILE_BLOCK)
+    elif USE_MAGIC:
         pid_m, pid_n = get_pids_magic(N, MAGIC, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
@@ -448,7 +461,9 @@ def matmul(a, b, c=None, schedule_hint="mfma-schedule"):
     NUM_XCDS = 8
     GROUP_SIZE_M = 4
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
-    MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
+    # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.
+    TILE_BLOCK = tile_block(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
+    MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, TILE_BLOCK or GROUP_SIZE_M)
     v9_beyond_hotloop[grid](
         a,
         b,
@@ -470,6 +485,7 @@ def matmul(a, b, c=None, schedule_hint="mfma-schedule"):
         NUM_XCDS=NUM_XCDS,
         GROUP_SIZE_M=GROUP_SIZE_M,
         USE_MAGIC=MAGIC is not None,
+        TILE_BLOCK=TILE_BLOCK,
         num_warps=num_warps,
         schedule_hint=schedule_hint,
     )

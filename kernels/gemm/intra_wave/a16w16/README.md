@@ -90,7 +90,7 @@ The last gap is scattered SALU instructions at iteration boundaries. **amdgcnas*
 
 **The prologue and epilogue.** At small K, the fixed work per workgroup is a large share of the launch. v9 removes the runtime division from the tile mapping with a host-computed magic number. It also reorganizes the epilogue: each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. The epilogue loses all its AGPR copies, its LDS round trip and the write-back at kernel end. At M = N = 4096, K = 512 this adds 16% TFLOPS; at K = 8192, where the chip is power-limited, the gain is about 1%.
 
-**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. That changes nothing in the loop, and it adds 21% TFLOPS at K = 32768 in fp16, where the loop waits for memory.
+**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. That changes nothing in the loop, and it adds 21% TFLOPS at K = 32768 in fp16, where the loop waits for memory. On larger grids v9 hands out the tiles in blocks of 16 × 16, so that XCDs keep sharing tiles this way.
 
 ### The Results
 

@@ -32,6 +32,10 @@ Shared Gluon device helpers for the gemm kernels.
 
 `get_pids_magic` computes the same mapping without a runtime integer division,
 using a magic number from `group_div_magic` on the host (hipBLASLt's approach).
+
+`get_pids_blocks` is the mapping for grids with more than 16 rows of tiles: it hands
+out the tiles in blocks of 16x16, so that 256 workgroups that run together cover one
+block, as on a 4096x4096 grid.
 """
 
 import triton
@@ -145,6 +149,55 @@ def get_pids_magic(
     pid_m = group_id * GROUP_SIZE_M + pid_in_group % GROUP_SIZE_M
     pid_n = pid_in_group // GROUP_SIZE_M
     return pid_m, pid_n
+
+
+def tile_block(M, N, BM, BN, GROUP_SIZE_M):
+    """Host side of `get_pids_blocks`: the block size in tiles, or None when the kernel does not use it.
+
+    A block has 16x16 tiles, one for each of the 256 CUs. The grid must divide into whole blocks.
+    With 16 rows of tiles (M = 4096 for BM = 256), `get_pids` already makes 256 workgroups cover
+    16 rows x 16 columns, so there is nothing to change.
+    """
+    num_pid_m, num_pid_n = triton.cdiv(M, BM), triton.cdiv(N, BN)
+    whole_blocks = num_pid_m % 16 == 0 and num_pid_n % 16 == 0
+    return 16 if num_pid_m > 16 and whole_blocks and 16 % GROUP_SIZE_M == 0 else None
+
+
+@gluon.jit
+def get_pids_blocks(
+    N,
+    MAGIC,
+    BN: gl.constexpr,
+    NUM_XCDS: gl.constexpr,
+    GROUP_SIZE_M: gl.constexpr,
+    TILE_BLOCK: gl.constexpr,
+):
+    """Tile mapping in blocks of TILE_BLOCK x TILE_BLOCK (16x16) tiles (v9 README, section 6.2).
+
+    `get_pids` gives each XCD GRID_MN / 8 consecutive tiles. On a grid with 32 rows, the first 256
+    workgroups then cover 32 rows x 8 columns: each A tile is read by one XCD only, so no other XCD
+    can start on its other half (`get_half_starts`). Here they cover one 16x16 block, and inside a
+    block the mapping is that of a 16x16 grid: two XCDs share each A tile and four each B tile.
+
+    MAGIC = group_div_magic(M, N, BM, BN, TILE_BLOCK) replaces the division by the number of tiles
+    in one row of blocks.
+    """
+    pid = gl.program_id(axis=0)
+    pids_per_block: gl.constexpr = TILE_BLOCK * TILE_BLOCK
+    pids_per_xcd: gl.constexpr = pids_per_block // NUM_XCDS
+    num_pid_in_group: gl.constexpr = GROUP_SIZE_M * TILE_BLOCK
+
+    ## which block
+    pids_per_block_row = TILE_BLOCK * gl.cdiv(N, BN)
+    block_m = ((pid.to(gl.int64) * MAGIC) >> 32).to(gl.int32)  # pid // pids_per_block_row
+    block_n = (pid - block_m * pids_per_block_row) // pids_per_block
+
+    ## which tile of the block: the XCD remapping and the GROUP_SIZE_M swizzle of get_pids
+    pid = pid % pids_per_block
+    pid = (pid % NUM_XCDS) * pids_per_xcd + pid // NUM_XCDS
+    pid_m = (pid // num_pid_in_group) * GROUP_SIZE_M + pid % GROUP_SIZE_M
+    pid_n = (pid % num_pid_in_group) // GROUP_SIZE_M
+    return block_m * TILE_BLOCK + pid_m, block_n * TILE_BLOCK + pid_n
 
 
 @gluon.jit

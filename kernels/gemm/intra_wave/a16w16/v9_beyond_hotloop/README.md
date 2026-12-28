@@ -29,7 +29,7 @@ Two sections deal with each:
 - **A shorter prologue** (Section 3): the division in the tile mapping becomes a multiply by a magic number computed on the host.
 - **A shorter epilogue** (Section 4): quadrant-major order, VGPR results for the last K step, stores straight from the MFMA registers, and write-through C stores.
 - **L2 cache locality** (Section 5): XCD-aware PID remapping and workgroup swizzling reduce L2 misses, so the loop waits less for its loads and the memory traffic draws less power.
-- **HBM efficiency** (Section 6): XCDs that share a tile start on different halves of it, so that loads and stores use more of the memory at the same time.
+- **HBM efficiency** (Section 6): XCDs that share a tile start on different halves of it, so that loads and stores use more of the memory at the same time. Larger grids are handed out in blocks of 16 × 16 tiles, so that XCDs share tiles there too.
 
 ## 3. A Shorter Prologue
 
@@ -49,7 +49,7 @@ pid_m = group_id * GROUP_SIZE_M + pid_in_group % GROUP_SIZE_M
 pid_n = pid_in_group // GROUP_SIZE_M
 ```
 
-The launcher computes `MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)`. It returns `None` when the groups are not all full, and the kernel then falls back to `get_pids` (`USE_MAGIC=False`). The tile assignment is identical either way, so the output is bit-identical.
+The launcher computes `MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)`. It returns `None` when the groups are not all full, and the kernel then falls back to `get_pids` (`USE_MAGIC=False`). The tile assignment is identical either way, so the output is bit-identical. Grids with more than 16 rows of tiles use a third mapping, `get_pids_blocks`, written the same way (§6.2).
 
 This makes the prologue 39 instructions shorter than with `get_pids`, and no `v_rcp` is left. On its own it does not shorten a launch measurably, even at K = 512: the first loads also wait for the kernel arguments to arrive from memory.
 
@@ -251,7 +251,7 @@ python scripts/run_counter_collection.py --kernel a16w16 --versions 9 --configs 
 
 Section 5 lowers how much data the XCDs fetch from memory. This section is about how well the HBM serves the traffic that is left.
 
-With the tile mapping of Section 5, two XCDs read each A tile and four read each B tile. Every XCD has its own L2, so each of them fetches the tile from memory. The kernel loads a tile as two halves, and without the rule below it always takes them in the same order: the top half of A before the bottom half, the left half of B before the right half. The workgroups start together, so the XCDs that share a tile ask memory for the same half at the same time.
+With the tile mapping of Section 5, at M = N = 4096 two XCDs read each A tile and four read each B tile. Every XCD has its own L2, so each of them fetches the tile from memory. The kernel loads a tile as two halves, and without the rule below it always takes them in the same order: the top half of A before the bottom half, the left half of B before the right half. The workgroups start together, so the XCDs that share a tile ask memory for the same half at the same time.
 
 ### 6.1 XCDs That Share a Tile Start on Different Halves
 
@@ -274,17 +274,40 @@ return m_top, BM // 2 - m_top, n_left, BN // 2 - n_left
 
 In the kernel, only the start offsets change: `a_top`, `b_left` and the names built from them now mean "the half loaded first", and each quadrant of C is stored where its halves belong. Every element of C still sums the same products in the same order, so the output is bit-identical. The hot loop is instruction-for-instruction the same, and the rule adds 11 instructions before the first global load.
 
-### 6.2 Why It Helps: Loads and Stores
+### 6.2 Larger Grids: Tiles in Blocks of 16 × 16
 
-The rule makes better use of the HBM. The kernel reads and writes the same data as before, but at any one moment the traffic is spread over more of the memory. Both loads and stores can gain from this, in different cases. To tell them apart, we timed two test versions: one uses the rule only for the load addresses, the other only for the store addresses. (Their results are wrong, so they are good for timing only.) Change in TFLOPS against the kernel without the rule:
+The rule works on tiles that several XCDs read, and which tiles those are depends on what is computed at the same time. 256 workgroups run at once, 32 per XCD. `get_pids` gives each XCD `GRID_MN / 8` consecutive tiles. At M = N = 8192 that is 128 tiles, a full 4 rows × 32 columns, and every XCD starts at the left end of its own 4 rows. The workgroups that run together then cover 32 rows × 8 columns (left). Each A tile is read by a single XCD, so no other XCD can start on its other half.
+
+![Two 32 by 32 grids of tiles for M = N = 8192. With get_pids the first 256 workgroups cover 32 rows by 8 columns, and A tile 0 is read by XCD 0 only. With get_pids_blocks they cover one block of 16 by 16 tiles, and A tile 0 is read by XCDs 0 and 1.](images/tile_blocks.svg)
+
+*M = N = 8192, one square per tile of C. Blue: the tiles of the first 256 workgroups.*
+
+For grids with more than 16 rows of tiles (M > 4096), v9 therefore hands out the tiles in blocks of 16 × 16 (`get_pids_blocks` in [`common.py`](../../../utils/common.py)). Workgroups that run together cover one block (right). Inside a block the mapping is the one of Section 5 on a 4096 × 4096 grid, so two XCDs share each A tile, four share each B tile, and each XCD still needs only 4 rows + 8 columns of tiles. Finding the block takes one more division by a runtime value, which again becomes a multiply by a magic number (§3.1).
+
+`tile_block` decides on the host whether to use blocks. The grid has to divide into whole blocks; if it does not, the kernel keeps the mapping of Section 5. With 16 rows of tiles (M = 4096) that mapping already runs 16 rows × 16 columns together, for every N that is a multiple of 4096.
+
+Change in TFLOPS from the blocks alone (bf16, median of five runs):
+
+| M × N | K = 512 | 1024 | 2048 | 8192 | 65536 |
+|---|---|---|---|---|---|
+| 8192 × 8192 | −0.5% | −1.7% | +0.2% | +0.9% | +9.1% |
+| 8192 × 4096 | +2.9% | — | — | — | +8.7% |
+
+- **K = 65536 gains most.** There a row of A, and a column of B, is exactly 128 KiB long. With such a large power of two, the rows that are loaded together fall into few banks of the HBM, and the loop waits for memory. With 16 rows × 16 columns running together, the start halves remove most of this loss; with 32 rows × 8 columns they change almost nothing. Rows of another length do not have the problem: at K = 61440 or 69632, or with 128 bytes of padding after each row, the kernel is equally fast with and without the blocks.
+- **At M = N = 8192 and small K, the blocks cost up to 2%.** The C stores are a large part of such short launches, and the blocks change which tiles are stored at the same time.
+
+### 6.3 Why It Helps: Loads and Stores
+
+The rule makes better use of the HBM. The kernel reads and writes the same data as before, but at any one moment the traffic is spread over more of the memory. Both loads and stores can gain from this, in different cases. To tell them apart, we timed two test versions: one uses the rule only for the load addresses, the other only for the store addresses. (Their results are wrong, so they are good for timing only. The stores-only version also compiles to 240 extra register copies, so its gain is slightly understated.) Change in TFLOPS against the kernel without the rule:
 
 | M × N × K | Loads only | Stores only | Both (v9) |
 |---|---|---|---|
 | 4096 × 4096 × 32768 (fp16) | +21.4% | 0.0% | +21.3% |
-| 8192 × 8192 × 512 (bf16) | +1.5% | +22.9% | +21.3% |
+| 8192 × 8192 × 512 (bf16) | +2.0% | +11.8% | +15.7% |
+| 8192 × 8192 × 65536 (bf16) | +8.5% | −0.1% | +8.5% |
 
-- **Loads gain when K is large.** At K = 32768 in fp16, a row of A is 64 KiB long, and so is a column of B. There the loop waits for memory. Without the rule, all XCDs that share a tile fetch the same half of it at the same time, so less of the memory works at once. With the rule, different XCDs fetch the two halves at the same time. When an XCD gets to its second half, another XCD has already fetched it, so the memory-side cache can serve it. The loop's MFMA efficiency goes from 60% to 94%.
-- **Stores gain when M is large and K is small.** At K = 512 the epilogue is a large part of the launch, and all workgroups store C at about the same time. With M = 8192 and no rule, these stores reach only 64 of the 128 memory channels at a time. With the rule they reach all 128.
+- **Loads gain when K is large.** At K = 32768 in fp16, a row of A is 64 KiB long, and so is a column of B. At K = 65536 it is 128 KiB. In both cases the loop waits for memory. Without the rule, all XCDs that share a tile fetch the same half of it at the same time, so less of the memory works at once. With the rule, different XCDs fetch the two halves at the same time. When an XCD gets to its second half, another XCD has already fetched it, so the memory-side cache can serve it. At K = 32768 the loop's MFMA efficiency goes from 60% to 94%.
+- **Stores gain when M is large and K is small.** At K = 512 the epilogue is a large part of the launch, and all workgroups store C at about the same time. At M = N = 8192 without the rule, these stores reach only 64 of the 128 memory channels at a time. With the rule they reach all 128.
 
 At M = N = 4096 the stores reach all 128 channels with or without the rule, so below K = 32768 the gain is small:
 
@@ -292,11 +315,11 @@ At M = N = 4096 the stores reach all 128 channels with or without the rule, so b
 |---|---|---|---|---|---|
 | +1.9% | +4.2% | +1.5% | −0.4% | +0.9% | +21.4% |
 
-The newest a8w8, a4w4 and 8-wave kernels use the same rule. In a8w8 a row reaches 64 KiB at K = 65536 instead of 32768, and there the rule adds 21% TFLOPS.
+The newest a8w8, a4w4 and 8-wave kernels use the same rule. In a8w8 a row reaches 64 KiB at K = 65536 instead of 32768, and there the rule adds 21% TFLOPS at M = N = 4096. These kernels also use the blocks. In a8w8 a row is 128 KiB long at K = 131072, where the blocks add 10% at M = N = 8192.
 
 ## 7. Performance
 
-![TFLOPS of v8 and v9 against K from 512 to 65536, for M = N = 4096 and M = N = 8192. At 4096 x 4096 v9 is above v8 at every K, by 22% at K = 512, 5% at K = 8192 and 16% at K = 16384. At 8192 x 8192 v9 is 2 to 6% above v8 up to K = 3072, and the two are close from there on.](images/v8_v9_tflops.svg)
+![TFLOPS of v8 and v9 against K from 512 to 65536, for M = N = 4096 and M = N = 8192. At 4096 x 4096 v9 is above v8 at every K, by 22% at K = 512, 5% at K = 8192 and 16% at K = 16384. At 8192 x 8192 v9 is 1 to 6% above v8 up to K = 32768, and 10% above it at K = 65536.](images/v8_v9_tflops.svg)
 
 *bf16, both kernels with `llir+amdgcnas`, on one MI355X at its 1400 W power cap with Triton `gfx950-tutorial-v3.1`. Timed by graph replay of back-to-back dispatches over rotating cold input sets, with a 0.25 s warm-up and a 1 s window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)). Each point is the median of nine runs. The values are in [`scripts/plot_v8_v9.py`](../../../../../scripts/plot_v8_v9.py).*
 
@@ -305,9 +328,9 @@ The newest a8w8, a4w4 and 8-wave kernels use the same rule. In a8w8 a row reache
 - At small K most of the gain comes from the shorter prologue and epilogue: +22% at K = 512. They save a fixed amount of work, so the lead shrinks as K grows, to 5% at K = 8192.
 - From K = 16384 on, v8's loop waits for memory. Its MFMAs fill only 70–73% of the cycles, against 92% in v9, and v9 leads by 14–19%.
 
-**At M = N = 8192, the two kernels are closer.** v9 leads by 2–6% up to K = 3072. Above that they are within 2% of each other, and at K = 65536 v9 is 1% slower.
+**At M = N = 8192, v9 is also faster at every K, but the two kernels are closer.** v9 leads by 1–6% up to K = 32768, and by 10% at K = 65536. There a row of A is exactly 128 KiB long, and v8's loop waits for memory: its MFMAs fill 76% of the cycles, against 92% in v9, which hands out the tiles in blocks (§6.2).
 
-The main difference between the two grids is the L2 locality of v8. 256 workgroups run at a time. At M = N = 4096 they cover the whole grid, and v8 gives each XCD 16 rows × 2 columns of tiles, so f(GM) = 18 in the model of §5.4. At M = N = 8192 they cover only 8 of the 32 rows, and the same round-robin order gives each XCD 8 rows × 4 columns: f(GM) = 12, as good as v9's 4 × 8. The counters agree. At K = 8192, v9 has 34% fewer L2 misses than v8 on the small grid (3.2M against 4.8M per launch), and the same number on the large one (12.6M against 12.7M).
+The main difference between the two grids is the L2 locality of v8. 256 workgroups run at a time. At M = N = 4096 they cover the whole grid, and v8 gives each XCD 16 rows × 2 columns of tiles, so f(GM) = 18 in the model of §5.4. At M = N = 8192, v8's 256 workgroups cover only 8 of the 32 rows, and the same round-robin order gives each XCD 8 rows × 4 columns: f(GM) = 12, as good as v9's 4 × 8. The counters agree. At K = 8192, v9 has 34% fewer L2 misses than v8 on the small grid (3.2M against 4.8M per launch), and about the same number on the large one (12.6M against 12.7M).
 
 ## 8. Summary
 
@@ -316,9 +339,9 @@ This version optimizes what happens outside the hot loop:
 - **A shorter prologue** (§3): a magic number computed on the host replaces the division in the tile mapping.
 - **A shorter epilogue** (§4): quadrant-major order, VGPR results for the last K step, B columns permuted so that C is stored straight from the MFMA registers, and write-through C stores. The epilogue has no AGPR copies, no LDS round trip and no end-of-kernel write-back.
 - **L2 cache locality** (§5): XCD-aware PID remapping and workgroup swizzling (`GROUP_SIZE_M`) cut the L2 misses by a third at M = N = 4096. The math model in §5.4 makes the choice of GM predictable: minimize GM + ⌈P/GM⌉, where P is the number of workgroups per XCD.
-- **HBM efficiency** (§6): XCDs that share an A or B tile load its two halves in opposite order. This adds 21% TFLOPS at K = 32768 in fp16.
+- **HBM efficiency** (§6): XCDs that share an A or B tile load its two halves in opposite order. This adds 21% TFLOPS at K = 32768 in fp16. On grids with more than 16 rows of tiles, blocks of 16 × 16 tiles keep two XCDs on each A tile. They add 9% at M = N = 8192, K = 65536 in bf16.
 
-The hot loop is unchanged from v8, which already covers M+N slicing, async-copy pipelining and quadrant-level store interleaving. At M = N = 4096 in bf16, v9 is 22% faster than v8 at K = 512, 5% at K = 8192 and 16% at K = 16384. On an 8192 × 8192 grid, where v8 already has good L2 locality, the gain is 2–6% up to K = 3072 and small beyond that.
+The hot loop is unchanged from v8, which already covers M+N slicing, async-copy pipelining and quadrant-level store interleaving. At M = N = 4096 in bf16, v9 is 22% faster than v8 at K = 512, 5% at K = 8192 and 16% at K = 16384. On an 8192 × 8192 grid, where v8 already has good L2 locality, the gain is 1–6% up to K = 32768 and 10% at K = 65536.
 
 [^magic]: The host side is in [`MagicDivision.hpp`](https://github.com/ROCm/rocm-libraries/blob/9d8df49df1264ae96f750348b8f82fae34b22c11/projects/hipblaslt/tensilelite/include/Tensile/MagicDivision.hpp#L11-L12). hipBLASLt's kernels use it in StreamK, for example, to find the tile that an iteration belongs to ([`StreamK.py`](https://github.com/ROCm/rocm-libraries/blob/9d8df49df1264ae96f750348b8f82fae34b22c11/projects/hipblaslt/tensilelite/tensilelite/Components/StreamK.py#L797-L824)).
 

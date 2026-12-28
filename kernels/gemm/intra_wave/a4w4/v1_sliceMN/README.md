@@ -80,7 +80,8 @@ from the MFMA registers (§4 there). Three things differ from FP16:
   shortest K (1024), LLVM straight-lines the kernel, and the epilogue then spills 24 VGPRs.
 
 At M = N = 4096 these changes add 32% TFLOPS at K = 1024, 5% at K = 8192 and 1.0% at
-K = 32768. The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone add 30%.
+K = 32768. The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone add 17%.
+The kernel also hands out grids with more than 16 rows of tiles in blocks of 16 × 16 tiles (§6.2 there).
 
 ## 2. Pipeline
 

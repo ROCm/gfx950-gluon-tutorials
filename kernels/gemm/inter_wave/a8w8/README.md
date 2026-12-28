@@ -54,7 +54,9 @@ accumulators and the store path fit in the 256-VGPR budget.
 XCDs that share an A or B tile start on different halves of it
 ([`a16w16/v9` §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)).
 At M = N = 4096 this alone adds 2.4% TFLOPS at K = 512 and 3.2% at K = 32768; at
-M = N = 8192, K = 512 it adds 29%.
+M = N = 8192, K = 512 it adds 14%. Grids with more than 16 rows of tiles are handed out in blocks of
+16 × 16 tiles ([`a16w16/v9` §6.2](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)),
+which adds 6% at M = N = 8192, K = 131072, where a row is exactly 128 KiB long.
 
 ## 2. Performance
 
@@ -94,7 +96,7 @@ Inputs are BF8 (`float8_e5m2`); the output is fp16. Drop `--K` to sweep all size
 
 - `matmul_kernel.py` — the kernel; exposes `a8w8_kernel` (the jit kernel),
   `matmul_kernel_only` / `matmul` (launch wrappers), `MIN_K`, `KERNEL_NAME`.
-- `get_pids_magic` / `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle) and `get_half_starts`
+- `get_pids_magic` / `get_pids_blocks` / `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle) and `get_half_starts`
   (start halves) are imported from the shared [`kernels/gemm/utils/common.py`](../../utils/common.py).
 - `bench.py` — correctness (vs dequantized `torch.matmul`) + TFLOPS (graph-replay protocol) + `--rocprof`
   rotating-tensor mode.

@@ -26,6 +26,9 @@ output is bit-identical to the previous kernels.
 - **XCDs that share a tile start on different halves of it**: `get_half_starts` in the same file. Only
   the start offsets change. It shortens the launches whose loop waits for memory, and the C stores on
   larger grids.
+- **Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles**: `get_pids_blocks`
+  in the same file. The 256 workgroups that run together then share tiles between XCDs as they do on a
+  4096x4096 grid. Kernels keep the old order when the grid does not divide into whole blocks.
 - **`K` is a runtime argument in a8w8 and a4w4 v1**, which keeps the new epilogue spill-free at the
   shortest K.
 - **amdgcnas** keeps the operand separators it parsed. It used to re-join operands with commas, and
@@ -71,16 +74,19 @@ shape, because the permuted B columns change which columns one `buffer_load` fet
 
 | kernel, shortest K | 8192×4096 | 4096×8192 | 8192×8192 | 8192×8192, K=2048 |
 |---|---|---|---|---|
-| a16w16 v9, K=512 (bf16) | +23.2% | +14.3% | +16.2% | +3.1% |
-| a8w8, K=512 | +36.5% | +15.0% | +18.3% | +11.6% |
-| a4w4 v1, K=1024 | +38.9% | +18.8% | +20.3% | +13.6% |
-| 8-wave a16w16, K=512 (bf16) | +28.8% | +25.6% | +24.9% | +7.3% |
-| 8-wave a8w8, K=512 | +64.8% | +48.5% | +55.4% | +22.4% |
-| 8-wave a4w4 v2, K=1024 | +46.2% | +34.8% | +39.5% | +27.2% |
+| a16w16 v9, K=512 (bf16) | +26.9% | +14.3% | +14.1% | +3.7% |
+| a8w8, K=512 | +40.0% | +15.0% | +11.3% | +9.0% |
+| a4w4 v1, K=1024 | +39.6% | +18.8% | +15.7% | +12.1% |
+| 8-wave a16w16, K=512 (bf16) | +30.6% | +25.6% | +21.4% | +9.7% |
+| 8-wave a8w8, K=512 | +68.6% | +48.5% | +50.0% | +22.2% |
+| 8-wave a4w4 v2, K=1024 | +45.7% | +34.8% | +32.5% | +23.5% |
 
-The start halves matter most where M = 8192. Without them, a8w8, a4w4 v1 and a16w16 v9 would lose up
-to 12%, 7% and 5% of their earlier TFLOPS on these grids, because the stores of all workgroups would reach
-only half of the memory channels at a time.
+Without the start halves, a16w16 v9, a8w8 and a4w4 v1 would lose up to 2% of their earlier TFLOPS at
+8192×8192, because the stores of all workgroups would reach only half of the memory channels at a time.
+
+The blocks matter most where a row is exactly 128 KiB long. At 8192×8192 they add 9% to a16w16 v9 at
+K=65536 (bf16), 10% to a8w8 and 6% to the 8-wave a8w8 at K=131072. At the shortest K they cost up to 6%
+on that grid.
 
 The a16w16 v9 README now compares v9 with v8 in one chart (bf16, M = N = 4096 and 8192, K = 512 to
 65536). Its L2 counter table is re-measured: v8 5.28M -> 4.85M misses per launch, v9 4.10M -> 3.17M.
