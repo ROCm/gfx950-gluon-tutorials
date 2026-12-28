@@ -53,8 +53,8 @@ accumulators and the store path fit in the 256-VGPR budget.
 
 XCDs that share an A or B tile start on different halves of it
 ([`a16w16/v9` §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)).
-At M = N = 4096 this alone adds 2.4% TFLOPS at K = 512 and 3.2% at K = 32768; at
-M = N = 8192, K = 512 it adds 14%. Grids with more than 16 rows of tiles are handed out in blocks of
+At M = N = 4096 this alone adds 3.6% TFLOPS at K = 512 and 2.0% at K = 32768; at
+M = N = 8192, K = 512 it adds 24%. Grids with more than 16 rows of tiles are handed out in blocks of
 16 × 16 tiles ([`a16w16/v9` §6.2](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)),
 which adds 6% at M = N = 8192, K = 131072, where a row is exactly 128 KiB long.
 
@@ -63,18 +63,18 @@ which adds 6% at M = N = 8192, K = 131072, where a row is exactly 128 KiB long.
 MI355X, gfx950, 4096×4096, BF8, Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back
 dispatches over rotating cold input sets, a 0.25 s warm-up then a 1 s window
 ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)), the median of three runs at the
-1400 W power cap (the 4-wave K=32768 row: 11 runs); MFMA efficiency from an ATT trace of the
+1400 W power cap (all 4-wave rows and the 8-wave K=32768 row: 11 runs); MFMA efficiency from an ATT trace of the
 dispatch in the middle of the window, the median of four traces.
 The 8-wave kernel (`scripts/collect_perf.py`, **no-AGPR**) vs the 4-wave `intra_wave/a8w8`
 reference (`scripts/run_perf_table.py --configs llir+amdgcnas`):
 
 | K | 8-wave TFLOPS | 8-wave MFMA eff | 4-wave TFLOPS | 4-wave MFMA eff |
 |---|---|---|---|---|
-| 8192  | 3118 | 97.98% | 3149 | 95.41% |
-| 16384 | 3242 | 98.26% | **3311** | 97.22% |
-| 32768 | 3295 | 96.43% | 3336 | 95.81% |
+| 8192  | 3105 | 98.22% | 3115 | 97.35% |
+| 16384 | 3235 | 98.10% | **3294** | 97.12% |
+| 32768 | 3286 | 96.48% | 3342 | 94.80% |
 
-The two kernels are close: the 4-wave one leads by 1% at K=8192, 2% at 16384 and 1% at 32768.
+The two kernels are close: the 4-wave one leads by 0.3% at K=8192, 1.8% at 16384 and 1.7% at 32768.
 
 ## 3. Running
 

@@ -259,7 +259,7 @@ With the tile mapping of Section 5, at M = N = 4096 two XCDs read each A tile an
 
 ```python
 pid = gl.program_id(axis=0)  # its low 3 bits are the XCD number (8 XCDs)
-m_top = ((pid ^ (pid_m >> 1)) & 1) * (BM // 2)
+m_top = ((pid ^ (pid_m >> 2)) & 1) * (BM // 2)
 n_left = (((pid >> 1) ^ (pid_n >> 1)) & 1) * (BN // 2)
 return m_top, BM // 2 - m_top, n_left, BN // 2 - n_left
 ```
@@ -270,9 +270,9 @@ return m_top, BM // 2 - m_top, n_left, BN // 2 - n_left
 
 - **XCDs that share a tile start on different halves.** In a row of the grid, one XCD starts on the top half of the A tile and the other on the bottom half (bit 0 of the XCD number). In a column, two XCDs start on the left half of the B tile and two on the right half (bit 1).
 - **Workgroups of one XCD that share a tile start on the same half**, because the rule depends only on the XCD and on the tile. They can still reuse each other's lines in that XCD's L2.
-- **Every XCD uses all four starts.** This is what `pid_m >> 1` and `pid_n >> 1` are for. The start also decides which quadrant of C is stored first. With the XCD bits alone, the C stores of the whole GPU reach only half of the memory channels at a time, and v9 lost 7% of its TFLOPS at K = 512 in our tests.
+- **`pid_m >> 2` and `pid_n >> 1` spread the C stores.** The start also decides which quadrant of C is stored first. With the XCD bits alone, the C stores of the whole GPU reach only half of the memory channels at a time, and v9 lost 7% of its TFLOPS at K = 512 in our tests. So the start also changes with the tile number. Section 6.4 explains why A uses bit 2 of it.
 
-In the kernel, only the start offsets change: `a_top`, `b_left` and the names built from them now mean "the half loaded first", and each quadrant of C is stored where its halves belong. Every element of C still sums the same products in the same order, so the output is bit-identical. The hot loop is instruction-for-instruction the same, and the rule adds 11 instructions before the first global load.
+In the kernel, only the start offsets change: `a_top`, `b_left` and the names built from them now mean "the half loaded first", and each quadrant of C is stored where its halves belong. Every element of C still sums the same products in the same order, so the output is bit-identical. The hot loop is instruction-for-instruction the same, and the rule adds 10 instructions before the first global load.
 
 ### 6.2 Larger Grids: Tiles in Blocks of 16 × 16
 
@@ -286,15 +286,15 @@ For grids with more than 16 rows of tiles (M > 4096), v9 therefore hands out the
 
 `tile_block` decides on the host whether to use blocks. The grid has to divide into whole blocks; if it does not, the kernel keeps the mapping of Section 5. With 16 rows of tiles (M = 4096) that mapping already runs 16 rows × 16 columns together, for every N that is a multiple of 4096.
 
-Change in TFLOPS from the blocks alone (bf16, median of five runs):
+Change in TFLOPS against the kernel without blocks (bf16, median of five runs). That kernel uses bit 1 instead of bit 2 for A, which is faster without blocks (Section 6.4):
 
 | M × N | K = 512 | 1024 | 2048 | 8192 | 65536 |
 |---|---|---|---|---|---|
-| 8192 × 8192 | −0.5% | −1.7% | +0.2% | +0.9% | +9.1% |
-| 8192 × 4096 | +2.9% | — | — | — | +8.7% |
+| 8192 × 8192 | +5.3% | +1.3% | +0.1% | +1.2% | +8.5% |
+| 8192 × 4096 | +2.8% | — | — | — | +8.4% |
 
 - **K = 65536 gains most.** There a row of A, and a column of B, is exactly 128 KiB long. With such a large power of two, the rows that are loaded together fall into few banks of the HBM, and the loop waits for memory. With 16 rows × 16 columns running together, the start halves remove most of this loss; with 32 rows × 8 columns they change almost nothing. Rows of another length do not have the problem: at K = 61440 or 69632, or with 128 bytes of padding after each row, the kernel is equally fast with and without the blocks.
-- **At M = N = 8192 and small K, the blocks cost up to 2%.** The C stores are a large part of such short launches, and the blocks change which tiles are stored at the same time.
+- **At small K the blocks help the C stores.** The last bullet of Section 6.4 explains why. At K = 512 they add 5% at M = N = 8192 and 3% at 8192 × 4096.
 
 ### 6.3 Why It Helps: Loads and Stores
 
@@ -302,33 +302,54 @@ The rule makes better use of the HBM. The kernel reads and writes the same data 
 
 | M × N × K | Loads only | Stores only | Both (v9) |
 |---|---|---|---|
-| 4096 × 4096 × 32768 (fp16) | +21.4% | 0.0% | +21.3% |
-| 8192 × 8192 × 512 (bf16) | +2.0% | +11.8% | +15.7% |
-| 8192 × 8192 × 65536 (bf16) | +8.5% | −0.1% | +8.5% |
+| 4096 × 4096 × 32768 (fp16) | +20.1% | 0.0% | +20.1% |
+| 8192 × 8192 × 512 (bf16) | +2.1% | +20.9% | +23.5% |
+| 8192 × 8192 × 65536 (bf16) | +7.9% | +0.2% | +8.2% |
 
-- **Loads gain when K is large.** At K = 32768 in fp16, a row of A is 64 KiB long, and so is a column of B. At K = 65536 it is 128 KiB. In both cases the loop waits for memory. Without the rule, all XCDs that share a tile fetch the same half of it at the same time, so less of the memory works at once. With the rule, different XCDs fetch the two halves at the same time. When an XCD gets to its second half, another XCD has already fetched it, so the memory-side cache can serve it. At K = 32768 the loop's MFMA efficiency goes from 60% to 94%.
+- **Loads gain when K is large.** At K = 32768 in fp16, a row of A is 64 KiB long, and so is a column of B. At K = 65536 it is 128 KiB. In both cases the loop waits for memory. Without the rule, all XCDs that share a tile fetch the same half of it at the same time, so less of the memory works at once. With the rule, different XCDs fetch the two halves at the same time. When an XCD gets to its second half, another XCD has already fetched it, so the memory-side cache can serve it. At K = 32768 the loop's MFMA efficiency goes from 60% to 93%.
 - **Stores gain when M is large and K is small.** At K = 512 the epilogue is a large part of the launch, and all workgroups store C at about the same time. At M = N = 8192 without the rule, these stores reach only 64 of the 128 memory channels at a time. With the rule they reach all 128.
 
 At M = N = 4096 the stores reach all 128 channels with or without the rule, so below K = 32768 the gain is small:
 
 | K = 512 (bf16) | 1024 (bf16) | 2048 (bf16) | 8192 (fp16) | 16384 (fp16) | 32768 (fp16) |
 |---|---|---|---|---|---|
-| +1.9% | +4.2% | +1.5% | −0.4% | +0.9% | +21.4% |
+| +2.8% | +3.7% | +1.2% | −0.2% | +0.8% | +20.0% |
 
-The newest a8w8, a4w4 and 8-wave kernels use the same rule. In a8w8 a row reaches 64 KiB at K = 65536 instead of 32768, and there the rule adds 21% TFLOPS at M = N = 4096. These kernels also use the blocks. In a8w8 a row is 128 KiB long at K = 131072, where the blocks add 10% at M = N = 8192.
+The newest a8w8, a4w4 and 8-wave kernels use the same rule, with the same bits. In a8w8 a row reaches 64 KiB at K = 65536 instead of 32768, and there the rule adds 20% TFLOPS at M = N = 4096. These kernels also use the blocks. In a8w8 a row is 128 KiB long at K = 131072, where the blocks add 8% at M = N = 8192.
+
+### 6.4 Which Bit of the Tile Number
+
+For the loads, any bit of `pid_m` would do: XCDs that share an A tile have the same `pid_m`, so they start on different halves anyway. For the C stores the bit matters. All workgroups store the same quadrant at about the same time, and the bit decides which rows of C are written together. An HBM bank can write quickly only to the row it has open, and opening another row takes time. So two things are good: lines that lie in the same bank row should be stored together, and the lines stored together should cover all banks.
+
+Which bit does that depends on how long a row of C is. We timed v9 with bits 0, 1 and 2 at K = 512 (bf16, median of three runs). Change in TFLOPS against bit 2:
+
+| M × N | One row of C | Bit 0 | Bit 1 |
+|---|---|---|---|
+| 4096 × 4096 | 8 KiB | −2.7% | +1.2% |
+| 4096 × 8192 | 16 KiB | +5.0% | +4.0% |
+| 4096 × 16384 | 32 KiB | −14.5% | +2.1% |
+| 8192 × 8192 | 16 KiB | −1.6% | −7.2% |
+| 12288 × 8192 | 16 KiB | −2.4% | −10.5% |
+
+- **Bit 0 is slow when a row of C is 8 KiB.** There, one bank row holds lines of C from two A tiles that lie on top of each other. With bit 0 these two tiles start on opposite halves, so their lines are stored at different times, and the bank opens the row twice as often.
+- **Bit 0 at 32 KiB and bit 1 at 16 KiB use only half of the banks at a time.** Every channel still gets work, but half of its banks get none, and the others have twice as many rows to open.
+- **Bit 2 has neither problem.** It is not the fastest at every size: at 4096 × 8192, bits 0 and 1 are 4–5% faster, and we don't know why. But it is never far behind, and one fixed bit keeps the kernel simple.
+- **Above M = 4096, bit 2 needs the blocks of Section 6.2.** At M = 4096 the usual mapping already runs 16 rows × 16 columns together. At M = N = 8192 without the blocks, bit 2 of `pid_m` is always equal to bit 0 of the XCD number. The two cancel, and all workgroups start on the top half of A. So the table of Section 6.2 compares with the kernel without blocks and with bit 1. On grids that do not divide into blocks, the better bit depends on the grid: at K = 512, bit 2 is 4% slower than bit 1 at 5120 × 8192, but 2% faster at 8192 × 2048.
+
+This matters only at small K. From K = 8192 on we measured no difference between the three bits. For `pid_n` the choice of the bit hardly changes anything.
 
 ## 7. Performance
 
-![TFLOPS of v8 and v9 against K from 512 to 65536, for M = N = 4096 and M = N = 8192. At 4096 x 4096 v9 is above v8 at every K, by 22% at K = 512, 5% at K = 8192 and 16% at K = 16384. At 8192 x 8192 v9 is 1 to 6% above v8 up to K = 32768, and 10% above it at K = 65536.](images/v8_v9_tflops.svg)
+![TFLOPS of v8 and v9 against K from 512 to 65536, for M = N = 4096 and M = N = 8192. At 4096 x 4096 v9 is above v8 at every K, by 22% at K = 512, 5% at K = 8192 and 17% at K = 16384. At 8192 x 8192 v9 is 1 to 10% above v8 up to K = 32768, and 9% above it at K = 65536.](images/v8_v9_tflops.svg)
 
 *bf16, both kernels with `llir+amdgcnas`, on one MI355X at its 1400 W power cap with Triton `gfx950-tutorial-v3.1`. Timed by graph replay of back-to-back dispatches over rotating cold input sets, with a 0.25 s warm-up and a 1 s window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)). Each point is the median of nine runs. The values are in [`scripts/plot_v8_v9.py`](../../../../../scripts/plot_v8_v9.py).*
 
 **At M = N = 4096, v9 is faster at every K.**
 
 - At small K most of the gain comes from the shorter prologue and epilogue: +22% at K = 512. They save a fixed amount of work, so the lead shrinks as K grows, to 5% at K = 8192.
-- From K = 16384 on, v8's loop waits for memory. Its MFMAs fill only 70–73% of the cycles, against 92% in v9, and v9 leads by 14–19%.
+- From K = 16384 on, v8's loop waits for memory. Its MFMAs fill only 70–73% of the cycles, against 92% in v9, and v9 leads by 15–17%.
 
-**At M = N = 8192, v9 is also faster at every K, but the two kernels are closer.** v9 leads by 1–6% up to K = 32768, and by 10% at K = 65536. There a row of A is exactly 128 KiB long, and v8's loop waits for memory: its MFMAs fill 76% of the cycles, against 92% in v9, which hands out the tiles in blocks (§6.2).
+**At M = N = 8192, v9 is also faster at every K, but the two kernels are closer.** v9 leads by 1–10% up to K = 32768, and by 9% at K = 65536. There a row of A is exactly 128 KiB long, and v8's loop waits for memory: its MFMAs fill 76% of the cycles, against 92% in v9, which hands out the tiles in blocks (§6.2).
 
 The main difference between the two grids is the L2 locality of v8. 256 workgroups run at a time. At M = N = 4096 they cover the whole grid, and v8 gives each XCD 16 rows × 2 columns of tiles, so f(GM) = 18 in the model of §5.4. At M = N = 8192, v8's 256 workgroups cover only 8 of the 32 rows, and the same round-robin order gives each XCD 8 rows × 4 columns: f(GM) = 12, as good as v9's 4 × 8. The counters agree. At K = 8192, v9 has 34% fewer L2 misses than v8 on the small grid (3.2M against 4.8M per launch), and about the same number on the large one (12.6M against 12.7M).
 
@@ -339,9 +360,9 @@ This version optimizes what happens outside the hot loop:
 - **A shorter prologue** (§3): a magic number computed on the host replaces the division in the tile mapping.
 - **A shorter epilogue** (§4): quadrant-major order, VGPR results for the last K step, B columns permuted so that C is stored straight from the MFMA registers, and write-through C stores. The epilogue has no AGPR copies, no LDS round trip and no end-of-kernel write-back.
 - **L2 cache locality** (§5): XCD-aware PID remapping and workgroup swizzling (`GROUP_SIZE_M`) cut the L2 misses by a third at M = N = 4096. The math model in §5.4 makes the choice of GM predictable: minimize GM + ⌈P/GM⌉, where P is the number of workgroups per XCD.
-- **HBM efficiency** (§6): XCDs that share an A or B tile load its two halves in opposite order. This adds 21% TFLOPS at K = 32768 in fp16. On grids with more than 16 rows of tiles, blocks of 16 × 16 tiles keep two XCDs on each A tile. They add 9% at M = N = 8192, K = 65536 in bf16.
+- **HBM efficiency** (§6): XCDs that share an A or B tile load its two halves in opposite order. This adds 20% TFLOPS at K = 32768 in fp16. On grids with more than 16 rows of tiles, blocks of 16 × 16 tiles keep two XCDs on each A tile. They add 8% at M = N = 8192, K = 65536 in bf16.
 
-The hot loop is unchanged from v8, which already covers M+N slicing, async-copy pipelining and quadrant-level store interleaving. At M = N = 4096 in bf16, v9 is 22% faster than v8 at K = 512, 5% at K = 8192 and 16% at K = 16384. On an 8192 × 8192 grid, where v8 already has good L2 locality, the gain is 1–6% up to K = 32768 and 10% at K = 65536.
+The hot loop is unchanged from v8, which already covers M+N slicing, async-copy pipelining and quadrant-level store interleaving. At M = N = 4096 in bf16, v9 is 22% faster than v8 at K = 512, 5% at K = 8192 and 17% at K = 16384. On an 8192 × 8192 grid, where v8 already has good L2 locality, the gain is 1–10% up to K = 32768 and 9% at K = 65536.
 
 [^magic]: The host side is in [`MagicDivision.hpp`](https://github.com/ROCm/rocm-libraries/blob/9d8df49df1264ae96f750348b8f82fae34b22c11/projects/hipblaslt/tensilelite/include/Tensile/MagicDivision.hpp#L11-L12). hipBLASLt's kernels use it in StreamK, for example, to find the tile that an iteration belongs to ([`StreamK.py`](https://github.com/ROCm/rocm-libraries/blob/9d8df49df1264ae96f750348b8f82fae34b22c11/projects/hipblaslt/tensilelite/tensilelite/Components/StreamK.py#L797-L824)).
 

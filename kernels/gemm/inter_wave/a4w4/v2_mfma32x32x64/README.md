@@ -43,7 +43,7 @@ halves and the quadrant-major epilogue of [`a16w16/v9`](../../../intra_wave/a16w
   This matters with write-through stores: 32 B pieces cost 25% of the TFLOPS at K=8192.
 - The scales of both B halves are loaded in one copy, so a workgroup that starts on the right half
   swaps the two 128-row halves in the row offsets. The start halves add two scalar instructions to the
-  hot loop. At M = N = 8192, K = 1024 they add 10% TFLOPS.
+  hot loop. At M = N = 8192, K = 1024 they add 19% TFLOPS.
 
 ## 2. Why 32×32×64 — the ds co-issue window
 
@@ -63,7 +63,7 @@ tile reads and keep the MFMA fed.
 | kernel | TFLOPS | MFMA eff |
 |---|---|---|
 | v1 | 5036 | 80.7% |
-| v2 | **5097** | **97.9%** |
+| v2 | **5126** | **96.5%** |
 
 MI355X, gfx950, MXFP4, K=32768, Triton `gfx950-tutorial-v3.1`: graph replay of
 back-to-back dispatches over rotating cold input sets (`randn` quantized to MXFP4), a 0.25 s
@@ -72,13 +72,13 @@ warm-up then a 1 s window
 1400 W power cap; per-SIMD loop MFMA efficiency from an ATT trace of the dispatch in the middle of
 the window (v2: the median of four traces).
 
-The conflict-free layout removes the ds stall → **~98% MFMA efficiency** (the matrix core is nearly
+The conflict-free layout removes the ds stall → **~97% MFMA efficiency** (the matrix core is nearly
 saturated *in cycles*), and v2 runs the loop in far fewer cycles than v1. On wall-clock v2 leads v1
-by **12%** at K=8192 (4703 vs 4217), 4% at K=16384 (4915 vs 4728) and 1% at K=32768. Most of that
+by **11%** at K=8192 (4676 vs 4217), 4% at K=16384 (4936 vs 4728) and 2% at K=32768. Most of that
 lead comes from the epilogue, the tile mapping and the start halves: without them, v2 is within 3%
 of v1 at all three. The loop's own lead is much smaller than the cycle win, because the bigger
 32×32×64 MFMAs are power-hungrier and at the 1400 W cap the GPU **frequency-throttles** harder: v2
-runs at 1466 MHz in the window against v1's 1846 MHz at K=8192, and at 1377 against 1704 MHz at
+runs at 1474 MHz in the window against v1's 1846 MHz at K=8192, and at 1392 against 1704 MHz at
 K=32768. v2 is the only spill-free version of the three.
 
 This is
@@ -92,10 +92,10 @@ The single-dispatch ATT trace (K=16384) shows the near-solid MFMA the wider co-i
 
 ## Conclusion
 
-32×32×64 + a conflict-free, width-matched layout is a genuine **cycle-efficiency** result — ~98% MFMA
+32×32×64 + a conflict-free, width-matched layout is a genuine **cycle-efficiency** result — ~97% MFMA
 efficiency, and the only spill-free version of the three. On wall-clock the clock throttling takes back
-most of it: v2 leads v1 by 4% at K=16384 and 1% at K=32768, rather than the ~20% that the efficiency gain
-would suggest. The 12% lead at K=8192 is mostly the shorter epilogue.
+most of it: v2 leads v1 by 4% at K=16384 and 2% at K=32768, rather than the ~20% that the efficiency gain
+would suggest. The 11% lead at K=8192 is mostly the shorter epilogue.
 
 ```bash
 # correctness + TFLOPS, docs/benchmarking.md protocol (from this v2_mfma32x32x64 dir)

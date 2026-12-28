@@ -79,8 +79,8 @@ from the MFMA registers (§4 there). Three things differ from FP16:
 - **`K` is a runtime argument.** With `K` as a `gl.constexpr`, the main loop runs once at the
   shortest K (1024), LLVM straight-lines the kernel, and the epilogue then spills 24 VGPRs.
 
-At M = N = 4096 these changes add 32% TFLOPS at K = 1024, 5% at K = 8192 and 1.0% at
-K = 32768. The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone add 17%.
+At M = N = 4096 these changes add 33% TFLOPS at K = 1024 and 5% at K = 8192. At
+K = 32768 they make no measurable difference (+0.3%). The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone add 31%.
 The kernel also hands out grids with more than 16 rows of tiles in blocks of 16 × 16 tiles (§6.2 there).
 
 ## 2. Pipeline
@@ -103,13 +103,13 @@ the window (`llir+amdgcnas`: the median of four traces):
 
 | Config (K=32768) | v0_sliceN | v1_sliceMN | v1 MFMA Eff. |
 |------------------|-----------|------------|--------------|
-| base | 4482 (16 spills) | 4721 | 65.3% |
-| llir | 4885 (28 spills) | 5442 | 83.3% |
-| llir+amdgcnas | 4988 (28 spills) | 5628 | 91.4% |
+| base | 4482 (16 spills) | 4707 | 64.9% |
+| llir | 4885 (28 spills) | 5442 | 83.0% |
+| llir+amdgcnas | 4988 (28 spills) | 5618 | 91.3% |
 
 Both versions pin their accumulators to AGPRs (`cd_regclass="a"` on every `mfma_scaled`), so
-every row runs with no `v_accvgpr_*` copies in the loop. `llir` is worth +15.3% on v1_sliceMN and
-`amdgcnas` another +3.4% and 8.1 points of MFMA efficiency, the largest amdgcnas gain in
+every row runs with no `v_accvgpr_*` copies in the loop. `llir` is worth +15.6% on v1_sliceMN and
+`amdgcnas` another +3.2% and 8.3 points of MFMA efficiency, the largest amdgcnas gain in
 the tutorial. With the accumulators pinned, v0_sliceN spills (outside the loop); v1_sliceMN's
 balanced M+N tiling does not.
 

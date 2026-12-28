@@ -66,6 +66,6 @@ the window (v1: the median of four traces). The inputs are `randn` quantized to 
 | Version | TFLOPS | MFMA Eff. |
 |---------|--------|-----------|
 | v0_sliceN  | 4988 | 70.5% |
-| v1_sliceMN | 5628 | 91.4% |
+| v1_sliceMN | 5618 | 91.3% |
 
 See each version's README for the full per-config table.

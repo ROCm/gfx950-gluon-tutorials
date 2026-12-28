@@ -124,8 +124,8 @@ This kernel incorporates all optimizations from the a16w16 tutorial series:
 - **Loop unrolling by 2** — Eliminates per-iteration buffer index computation; uses pre-computed `_next` offsets so `a_base`/`b_base` advance by 2×BLOCK_K once per unrolled iteration
 - **3-stage pipeline** — Overlaps global loads (`buffer_load_to_lds`), LDS loads (`ds_read`), and MFMA compute
 - **Division-free tile mapping** — A magic number computed on the host replaces the runtime division in the PID mapping
-- **Start halves** — XCDs that share an A or B tile load its two halves in opposite order ([v9 §6](../a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)). At M = N = 4096 this alone adds 2.9% TFLOPS at K = 512 and 4.5% at K = 32768; at M = N = 8192, K = 512 it adds 14%
-- **Tiles in blocks of 16 × 16** — Grids with more than 16 rows of tiles are handed out block by block, so that two XCDs share each A tile there too ([v9 §6.2](../a16w16/v9_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)). This matters when a row is exactly 128 KiB long: at M = N = 8192, K = 131072 it adds 10%
+- **Start halves** — XCDs that share an A or B tile load its two halves in opposite order ([v9 §6](../a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)). At M = N = 4096 this alone adds 3.0% TFLOPS at K = 512 and 4.4% at K = 32768; at M = N = 8192, K = 512 it adds 28%
+- **Tiles in blocks of 16 × 16** — Grids with more than 16 rows of tiles are handed out block by block, so that two XCDs share each A tile there too ([v9 §6.2](../a16w16/v9_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)). This matters when a row is exactly 128 KiB long: at M = N = 8192, K = 131072 it adds 8%
 - **Quadrant-major epilogue** — Each quadrant runs its last two K steps and is stored before the next one starts, so the stores overlap the remaining MFMAs. The last MFMAs write VGPRs, and permuted B columns let each lane store C straight from the MFMA registers, write-through
 
 For detailed explanations of these techniques, refer to the corresponding versions in `a16w16/`:
@@ -145,15 +145,15 @@ the window (`llir+amdgcnas`: the median of four traces).
 
 | Configuration  | TFLOPS | VGPRs | Spills | MFMA Eff. |
 |----------------|--------|-------|--------|-----------|
-| base           |   2851 |   496 |      0 |    70.33% |
-| llir           |   3213 |   496 |      0 |    91.91% |
-| llir+amdgcnas  |   3311 |   496 |      0 |    97.22% |
+| base           |   2880 |   496 |      0 |    71.18% |
+| llir           |   3196 |   496 |      0 |    93.35% |
+| llir+amdgcnas  |   3294 |   496 |      0 |    97.12% |
 
 **M+N slicing keeps the kernel spill-free.** Splitting A across two `smemA_top` / `smemA_bot` allocations gives four 128×128 accumulator quadrants, keeping peak register pressure in budget.
 
-**The accumulators are pinned to AGPRs in the kernel.** Every `mfma_scaled` call passes `cd_regclass="a"` (see [a16w16 v7 §4.3](../a16w16/v7_sliceN/README.md)), so all three configurations run with the accumulators in AGPRs, 496 arch VGPRs and no in-loop `v_accvgpr_*` copies. `llir` then interleaves the loop to **3213 TFLOPS / 91.91%**, and `amdgcnas` packs the remaining SALU gaps to reach **3311 TFLOPS / 97.22% MFMA efficiency**.
+**The accumulators are pinned to AGPRs in the kernel.** Every `mfma_scaled` call passes `cd_regclass="a"` (see [a16w16 v7 §4.3](../a16w16/v7_sliceN/README.md)), so all three configurations run with the accumulators in AGPRs, 496 arch VGPRs and no in-loop `v_accvgpr_*` copies. `llir` then interleaves the loop to **3196 TFLOPS / 93.35%**, and `amdgcnas` packs the remaining SALU gaps to reach **3294 TFLOPS / 97.12% MFMA efficiency**.
 
-**`K` is a runtime argument.** With `K` as a `gl.constexpr`, the main loop runs once at the shortest K (512), LLVM straight-lines the kernel, and the epilogue then spills 16 VGPRs. With a runtime `K` it does not spill at any K. The changes outside the loop matter most there: together they add 36% TFLOPS at K = 512 and 2.1% at K = 16384.
+**`K` is a runtime argument.** With `K` as a `gl.constexpr`, the main loop runs once at the shortest K (512), LLVM straight-lines the kernel, and the epilogue then spills 16 VGPRs. With a runtime `K` it does not spill at any K. The changes outside the loop matter most there: together they add 36% TFLOPS at K = 512 and 1.7% at K = 16384.
 
 The MFMA scheduler is part of the pinned Triton (the kernel passes `schedule_hint="mfma-schedule"` itself; `--schedule-hint ""` turns it off) and [amdgcnas](../../../../plugins/amdgcnas/README.md) is an out-of-tree plugin in this repo; see [gemm/README §2.1](../README.md#21-triton-build-the-mfma-scheduler-and-the-amdgcnas-plugin) for how to build Triton and enable them.
 

@@ -212,10 +212,11 @@ def get_half_starts(pid_m, pid_n, BM: gl.constexpr, BN: gl.constexpr):
       of it. Bit 1 splits the XCDs that share a B tile in two.
     - Workgroups of one XCD that share a tile start on the same half of it, so they can still reuse
       each other's lines in that XCD's L2.
-    - The bit of pid_m and pid_n mixes the four possible starts within every XCD, which spreads the
-      C stores at the end of the kernel over the memory.
+    - The bits of pid_m and pid_n spread the C stores at the end of the kernel over the memory. All
+      workgroups store the same quadrant at about the same time, and these bits decide which halves
+      of the tiles that is (v9 README, section 6.4).
     """
     pid = gl.program_id(axis=0)  # its low 3 bits are the XCD number (8 XCDs)
-    m_top = ((pid ^ (pid_m >> 1)) & 1) * (BM // 2)
+    m_top = ((pid ^ (pid_m >> 2)) & 1) * (BM // 2)
     n_left = (((pid >> 1) ^ (pid_n >> 1)) & 1) * (BN // 2)
     return m_top, BM // 2 - m_top, n_left, BN // 2 - n_left

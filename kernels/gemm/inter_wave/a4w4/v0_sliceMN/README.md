@@ -60,9 +60,9 @@ of the window. This **8-wave, no-AGPR** kernel
 
 | K | this kernel TFLOPS | this kernel MFMA eff | `intra_wave/a4w4 v1` TFLOPS | `intra_wave/a4w4 v1` MFMA eff |
 |---|---|---|---|---|
-| 8192  | 3644 | 54.9% | **5040** | **91.9%** |
-| 16384 | 4112 | 54.9% | **5451** | **91.9%** |
-| 32768 | 4336 | 55.7% | **5628** | **91.4%** |
+| 8192  | 3644 | 54.9% | **5030** | **91.9%** |
+| 16384 | 4112 | 54.9% | **5441** | **91.9%** |
+| 32768 | 4336 | 55.7% | **5618** | **91.3%** |
 
 The hot loop is spill-free but reaches only **~55% loop MFMA efficiency**, and this baseline
 **trails the tuned 4-wave `intra_wave/a4w4/v1`** (91–92% MFMA) on TFLOPS at every K (the 4-wave kernel is 30–38% faster). Two reasons:

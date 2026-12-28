@@ -116,26 +116,26 @@ MI355X, gfx950, 4096×4096, fp16, **no-AGPR** (`amdgpu-agpr-alloc=0,0` via `llvm
 Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back dispatches over rotating cold input
 sets, a 0.25 s warm-up then a 1 s window ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)),
 the median of three runs at the 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch
-in the middle of the window, the median of four traces. The K=32768 rows and the 4-wave K=16384 row
-are medians of 11 runs. This kernel (`scripts/collect_perf.py`) vs the 4-wave
+in the middle of the window, the median of three to six
+traces. TFLOPS are medians of five runs, or of 11 for the 4-wave kernel at K=16384 and 32768. This kernel (`scripts/collect_perf.py`) vs the 4-wave
 [`intra_wave/v9`](../../intra_wave/a16w16/v9_beyond_hotloop/README.md) reference
 (`scripts/run_perf_table.py --configs llir+amdgcnas`):
 
 | K | this kernel TFLOPS | this kernel MFMA eff | `intra_wave/v9` TFLOPS | `intra_wave/v9` MFMA eff |
 |---|---|---|---|---|
-| 8192  | 1488 | 98.34% | **1529** | 96.49% |
-| 16384 | 1519 | 97.21% | **1553** | 94.99% |
-| 32768 | 1537 | 97.01% | **1564** | 94.25% |
+| 8192  | 1485 | 98.74% | **1528** | 96.44% |
+| 16384 | 1513 | 96.90% | **1547** | 94.16% |
+| 32768 | 1528 | 95.80% | **1561** | 93.27% |
 
 VGPRs / spills: this kernel **249 / 0**, `intra_wave/v9` **500 / 0**.
 
-**The 4-wave route leads at all three**, by **~2.7%** at K=8192 (1529 vs 1488), **~2.3%** at 16384
-(1553 vs 1519) and **~1.8%** at 32768 (1564 vs 1537). At K=8192 this kernel has the higher loop
-MFMA efficiency (98.3% vs 96.5%), but at the 1400 W cap the GPU runs it at a lower clock (1561 vs
-1630 MHz). Both loops stay above 94% up to K=32768. (A single trace scatters by a few points, so
+**The 4-wave route leads at all three**, by **~3.0%** at K=8192 (1528 vs 1485), **~2.2%** at 16384
+(1547 vs 1513) and **~2.1%** at 32768 (1561 vs 1528). At K=8192 this kernel has the higher loop
+MFMA efficiency (98.7% vs 96.4%), but at the 1400 W cap the GPU runs it at a lower clock (1564 vs
+1628 MHz). Both loops stay above 93% up to K=32768. (A single trace scatters by a few points, so
 treat the last digits as noise.)
 
-The start halves matter most at K=32768, where they add 19% TFLOPS to this kernel.
+The start halves matter most at K=32768, where they add 18% TFLOPS to this kernel.
 
 ### Trace (MI355X, K=8192)
 

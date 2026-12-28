@@ -50,13 +50,13 @@ CMFMA = "#D62728"  # MFMA-efficiency labels (red)
 
 # precision, K, 4-wave (TFLOPS, MFMA%), 8-wave (TFLOPS, MFMA%)
 # Each bar is that route's best variant at the shape: 4-wave MXFP4 = intra a4w4 v1,
-# 8-wave MXFP4 = inter a4w4 v2 (1% ahead of v1 at K=32768: v2 issues MFMAs more densely
+# 8-wave MXFP4 = inter a4w4 v2 (2% ahead of v1 at K=32768: v2 issues MFMAs more densely
 # but runs at a lower clock at the power cap).
 rows = [
-    ("FP16", 8192, 1529, 96.49, 1488.5, 98.34),
-    ("BF16", 8192, 1617, 96.10, 1572.8, 98.37),
-    ("BF8", 16384, 3311, 97.22, 3241.9, 98.26),
-    ("MXFP4", 32768, 5628, 91.41, 5097.4, 97.89),
+    ("FP16", 8192, 1528, 96.44, 1484.55, 98.74),
+    ("BF16", 8192, 1613, 96.77, 1570.05, 97.62),
+    ("BF8", 16384, 3294, 97.12, 3234.65, 98.10),
+    ("MXFP4", 32768, 5618, 91.29, 5126.12, 96.52),
 ]
 
 

@@ -39,7 +39,7 @@ This runs correctness checks against `torch.matmul` and reports TFLOPS measured 
 
 ## 3. The Optimization Journey
 
-This section tells the story of how we transformed a 542 TFLOPS naive kernel into a 1529 TFLOPS near-optimal implementation—a **~2.8× improvement** through systematic optimization.
+This section tells the story of how we transformed a 542 TFLOPS naive kernel into a 1528 TFLOPS near-optimal implementation—a **~2.8× improvement** through systematic optimization.
 
 | Version | Name | Focus | Key Concept |
 |---------|------|-------|-------------|
@@ -86,11 +86,11 @@ The last gap is scattered SALU instructions at iteration boundaries. **amdgcnas*
 
 **v9 — Outside the Loop.** With ~95% MFMA efficiency, where does the remaining performance come from? The answer lies outside the hot loop: in **L2 cache locality**, and in the work each workgroup does before and after the loop.
 
-**The L2 locality puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from 4.9M to 3.2M. Lower cache traffic means the loop waits less for its loads. With the changes below, v9 adds 3.0% of throughput on top of v8 at K=8192 (1485 → 1529 TFLOPS), about 2% of it from L2 locality, and 13% at K=16384, nearly all from L2 locality.
+**The L2 locality puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from 4.9M to 3.2M. Lower cache traffic means the loop waits less for its loads. With the changes below, v9 adds 2.9% of throughput on top of v8 at K=8192 (1485 → 1528 TFLOPS), about 2% of it from L2 locality, and 13% at K=16384, nearly all from L2 locality.
 
-**The prologue and epilogue.** At small K, the fixed work per workgroup is a large share of the launch. v9 removes the runtime division from the tile mapping with a host-computed magic number. It also reorganizes the epilogue: each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. The epilogue loses all its AGPR copies, its LDS round trip and the write-back at kernel end. At M = N = 4096, K = 512 this adds 16% TFLOPS; at K = 8192, where the chip is power-limited, the gain is about 1%.
+**The prologue and epilogue.** At small K, the fixed work per workgroup is a large share of the launch. v9 removes the runtime division from the tile mapping with a host-computed magic number. It also reorganizes the epilogue: each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. The epilogue loses all its AGPR copies, its LDS round trip and the write-back at kernel end. At M = N = 4096, K = 512 this adds 14% TFLOPS; at K = 8192, where the chip is power-limited, the gain is about 1%.
 
-**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. That changes nothing in the loop, and it adds 21% TFLOPS at K = 32768 in fp16, where the loop waits for memory. On larger grids v9 hands out the tiles in blocks of 16 × 16, so that XCDs keep sharing tiles this way.
+**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. That changes nothing in the loop, and it adds 20% TFLOPS at K = 32768 in fp16, where the loop waits for memory. On larger grids v9 hands out the tiles in blocks of 16 × 16, so that XCDs keep sharing tiles this way.
 
 ### The Results
 

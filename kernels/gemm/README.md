@@ -95,7 +95,7 @@ scheduler + amdgcnas, with their MFMA accumulators pinned to AGPRs in the kernel
 
 ![GEMM peak throughput: 4-wave vs 8-wave, per precision](images/perf_summary.png)
 
-Bars are peak TFLOPS at each precision's headline shape (FP16/BF16 K=8192, BF8 K=16384, MXFP4 K=32768); the **red** label inside each bar is the per-SIMD loop MFMA efficiency. The 4-wave bars are `intra_wave` (a16w16 v9, a8w8, a4w4 v1); the 8-wave bars are `inter_wave` (a16w16, a8w8, a4w4 v2). Each bar is its route's best variant at that shape: the MXFP4 8-wave bar is **v2** (5097 TFLOPS / 97.9% MFMA), 1% ahead of v1 (5036 / 80.7%). The gap is much smaller than the one in MFMA efficiency, because v2 issues its MFMAs more densely and so runs at a lower clock at the power cap (1377 MHz against 1704 MHz).
+Bars are peak TFLOPS at each precision's headline shape (FP16/BF16 K=8192, BF8 K=16384, MXFP4 K=32768); the **red** label inside each bar is the per-SIMD loop MFMA efficiency. The 4-wave bars are `intra_wave` (a16w16 v9, a8w8, a4w4 v1); the 8-wave bars are `inter_wave` (a16w16, a8w8, a4w4 v2). Each bar is its route's best variant at that shape: the MXFP4 8-wave bar is **v2** (5126 TFLOPS / 96.5% MFMA), 2% ahead of v1 (5036 / 80.7%). The gap is much smaller than the one in MFMA efficiency, because v2 issues its MFMAs more densely and so runs at a lower clock at the power cap (1392 MHz against 1704 MHz).
 
 > [!NOTE]
 > The **4-wave** bars come from `scripts/run_perf_table.py`, the **8-wave** bars from
@@ -104,7 +104,7 @@ Bars are peak TFLOPS at each precision's headline shape (FP16/BF16 K=8192, BF8 K
 > fraction × 2). Single traces of one kernel scatter by a few points, so the bars show the median of
 > four traces.
 > Numbers vary across MI350-class parts, ROCm and Triton versions, and absolute TFLOPS differ
-> between MI355X parts. The FP16 optimization journey's headline (1529 TFLOPS) is documented in
+> between MI355X parts. The FP16 optimization journey's headline (1528 TFLOPS) is documented in
 > [`a16w16/`](intra_wave/a16w16/).
 
 The 4-wave kernels use Triton's MFMA scheduler (in the pinned Triton; the kernels pass `schedule_hint="mfma-schedule"` themselves) and the [amdgcnas](../../plugins/amdgcnas/README.md) plugin — see [`intra_wave/README.md §2.1`](intra_wave/README.md#21-triton-build-the-mfma-scheduler-and-the-amdgcnas-plugin). The 8-wave kernels schedule themselves with `warp_pipeline_stage` (no plugins, no env vars).

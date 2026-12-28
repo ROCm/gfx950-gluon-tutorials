@@ -28,11 +28,11 @@ K=8192, BF8 K=16384, MXFP4 K=32768:
 
 | Kernel | K | TFLOPS / MFMA eff | VGPR / spills |
 |---|---|---|---|
-| inter_wave/a16w16 (fp16) | 8192 | 1488 / 98.34% | 249 / 0 |
-| inter_wave/a8w8 (BF8) | 16384 | 3242 / 98.26% | 252 / 0 |
+| inter_wave/a16w16 (fp16) | 8192 | 1485 / 98.74% | 249 / 0 |
+| inter_wave/a8w8 (BF8) | 16384 | 3235 / 98.10% | 252 / 0 |
 | inter_wave/a4w4 `v0` (MXFP4) | 32768 | 4336 / 55.74% | 256 / 26 |
 | inter_wave/a4w4 `v1` (MXFP4) | 32768 | 5036 / 80.66% | 256 / 12 |
-| inter_wave/a4w4 `v2` (MXFP4) | 32768 | 5097 / 97.89% | 256 / 0 |
+| inter_wave/a4w4 `v2` (MXFP4) | 32768 | 5126 / 96.52% | 256 / 0 |
 
 ## 3. Running
 

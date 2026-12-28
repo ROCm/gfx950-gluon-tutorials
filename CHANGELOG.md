@@ -25,7 +25,7 @@ output is bit-identical to the previous kernels.
   [`common.py`](kernels/gemm/utils/common.py), with `get_pids` as the fallback.
 - **XCDs that share a tile start on different halves of it**: `get_half_starts` in the same file. Only
   the start offsets change. It shortens the launches whose loop waits for memory, and the C stores on
-  larger grids.
+  larger grids. A's half also changes with bit 2 of the tile number, B's with bit 1 ([why](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#64-which-bit-of-the-tile-number)).
 - **Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles**: `get_pids_blocks`
   in the same file. The 256 workgroups that run together then share tiles between XCDs as they do on a
   4096x4096 grid. Kernels keep the old order when the grid does not divide into whole blocks.
@@ -38,48 +38,53 @@ The design is in [v9 §3, §4 and §6](kernels/gemm/intra_wave/a16w16/v9_beyond_
 
 **Numbers.** One MI355X at its 1400 W power cap and default settings, Triton `gfx950-tutorial-v3.1`,
 M = N = 4096, with the method of the entry below. Both versions ran in the same rounds; medians of
-three runs (nine at each kernel's shortest K; 11 for a16w16 v9 at K=16384 and 32768, and for a8w8 and
-8-wave a16w16 at K=32768). Change in TFLOPS:
+five runs (nine at each kernel's shortest K; 11 for a16w16 v9 at K=16384 and 32768, a8w8 from K=8192,
+the 8-wave a8w8 at K=32768 and the 8-wave a4w4 at K=8192). Change in TFLOPS:
 
 | kernel | K=512 | 1024 | 2048 | 8192 | 16384 | 32768 |
 |---|---|---|---|---|---|---|
-| a16w16 v9 (bf16; fp16 from K=16384) | +18.3% | +12.3% | +7.5% | +1.6% | +1.1% | +18.7% |
-| a8w8 | +36.2% | +20.3% | +14.1% | +2.7% | +2.1% | +4.0% |
-| a4w4 v1 | — | +32.5% | +15.6% | +4.7% | +2.8% | +1.0% |
-| 8-wave a16w16 (bf16; fp16 from K=16384) | +28.0% | +15.1% | +9.6% | +2.6% | +1.3% | +17.6% |
-| 8-wave a8w8 | +61.5% | +40.9% | +22.7% | +7.1% | +4.4% | +6.0% |
-| 8-wave a4w4 v2 | — | +31.5% | +22.0% | +10.0% | +5.8% | +4.2% |
+| a16w16 v9 (bf16; fp16 from K=16384) | +17.6% | +11.8% | +5.8% | +1.9% | +1.9% | +18.7% |
+| a8w8 | +35.6% | +20.7% | +13.1% | +1.7% | +1.7% | +7.4% |
+| a4w4 v1 | — | +33.3% | +13.4% | +5.2% | +2.2% | +0.3% |
+| 8-wave a16w16 (bf16; fp16 from K=16384) | +27.7% | +16.6% | +10.3% | +2.5% | +1.2% | +17.3% |
+| 8-wave a8w8 | +63.7% | +42.2% | +23.3% | +6.9% | +4.5% | +7.4% |
+| 8-wave a4w4 v2 | — | +32.7% | +19.9% | +8.7% | +4.6% | +2.7% |
+
+The 8-wave a4w4 gains at K=8192 and above depend on the load before the run. After a pause, the
+earlier version needs 3 to 10 s of load to reach its full speed, longer than the 0.25 s warm-up. The new
+one is at full speed right away. Under steady load the gains are +6.9%, +3.0% and +0.5%.
 
 The shorter prologue and epilogue save a fixed amount of work per workgroup, so the gain is largest
-at small K. At K=32768 most of it comes from the start halves, except in a4w4 v1. The headline rows,
-TFLOPS and in-loop MFMA efficiency (median of four traces; one trace scatters by a few points):
+at small K. At K=32768 the start halves alone add 20% in a16w16 v9, 18% in the 8-wave
+a16w16, 4% in a8w8 and 2% in the 8-wave a8w8, and nothing in the a4w4 kernels. The headline rows,
+TFLOPS and in-loop MFMA efficiency (median of three to six traces; one trace scatters by a few points):
 
 | kernel, shape | before | now | TFLOPS | VGPRs / spills |
 |---|---|---|---|---|
-| a16w16 v9 `llir+amdgcnas`, fp16 K=8192 | 1519, 94.0% | 1529, 96.5% | +0.6% | 456 / 0 → 500 / 0 |
-| a16w16 v9 `llir+amdgcnas`, bf16 K=8192 | 1592, 95.0% | 1617, 96.1% | +1.6% | as fp16 |
-| a8w8 `llir+amdgcnas`, K=16384 | 3244, 96.5% | 3311, 97.2% | +2.1% | 448 / 0 → 496 / 0 |
-| a4w4 v1 `llir+amdgcnas`, K=32768 | 5573, 90.5% | 5628, 91.4% | +1.0% | 464 / 0 → 508 / 0 |
-| 8-wave a16w16, fp16 K=8192 | 1451, 97.9% | 1488, 98.3% | +2.6% | 242 / 0 → 249 / 0 |
-| 8-wave a16w16, bf16 K=8192 | 1534, 97.0% | 1573, 98.4% | +2.6% | as fp16 |
-| 8-wave a8w8, K=16384 | 3104, 97.5% | 3242, 98.3% | +4.4% | 256 / 8 → 252 / 0 |
-| 8-wave a4w4 v2, K=32768 | 4891, 97.8% | 5097, 97.9% | +4.2% | 244 / 0 → 256 / 0 |
+| a16w16 v9 `llir+amdgcnas`, fp16 K=8192 | 1514, 94.0% | 1528, 96.4% | +0.9% | 456 / 0 → 500 / 0 |
+| a16w16 v9 `llir+amdgcnas`, bf16 K=8192 | 1583, 95.0% | 1613, 96.8% | +1.9% | as fp16 |
+| a8w8 `llir+amdgcnas`, K=16384 | 3239, 96.5% | 3294, 97.1% | +1.7% | 448 / 0 → 496 / 0 |
+| a4w4 v1 `llir+amdgcnas`, K=32768 | 5599, 90.5% | 5618, 91.3% | +0.3% | 464 / 0 → 508 / 0 |
+| 8-wave a16w16, fp16 K=8192 | 1457, 97.9% | 1485, 98.7% | +1.9% | 242 / 0 → 249 / 0 |
+| 8-wave a16w16, bf16 K=8192 | 1532, 97.0% | 1570, 97.6% | +2.5% | as fp16 |
+| 8-wave a8w8, K=16384 | 3096, 97.5% | 3235, 98.1% | +4.5% | 256 / 8 → 252 / 0 |
+| 8-wave a4w4 v2, K=32768 | 4989, 97.8% | 5126, 96.5% | +2.7% | 244 / 0 → 256 / 0 |
 
-**fp16 at K=32768** gains the most of the long launches: v9 goes from 1317 to 1564 TFLOPS (in-loop
-MFMA efficiency 64% -> 94%) and the 8-wave kernel from 1307 to 1537 (67% -> 97%). This comes from the
-start halves. Without them the two kernels would lose 2.2% and 1.1% of their earlier TFLOPS at this
+**fp16 at K=32768** gains the most of the long launches: v9 goes from 1316 to 1561 TFLOPS (in-loop
+MFMA efficiency 64% -> 93%) and the 8-wave kernel from 1303 to 1528 (67% -> 96%). This comes from the
+start halves. Without them the two kernels would lose 2.3% and 0.6% of their earlier TFLOPS at this
 shape, because the permuted B columns change which columns one `buffer_load` fetches.
 
-**Larger grids** (M×N), change in TFLOPS, three runs each in the same rounds:
+**Larger grids** (M×N), change in TFLOPS, five runs each in the same rounds:
 
-| kernel, shortest K | 8192×4096 | 4096×8192 | 8192×8192 | 8192×8192, K=2048 |
-|---|---|---|---|---|
-| a16w16 v9, K=512 (bf16) | +26.9% | +14.3% | +14.1% | +3.7% |
-| a8w8, K=512 | +40.0% | +15.0% | +11.3% | +9.0% |
-| a4w4 v1, K=1024 | +39.6% | +18.8% | +15.7% | +12.1% |
-| 8-wave a16w16, K=512 (bf16) | +30.6% | +25.6% | +21.4% | +9.7% |
-| 8-wave a8w8, K=512 | +68.6% | +48.5% | +50.0% | +22.2% |
-| 8-wave a4w4 v2, K=1024 | +45.7% | +34.8% | +32.5% | +23.5% |
+| kernel, shortest K | 8192×4096 | 4096×8192 | 8192×8192 | 12288×8192 | 8192×8192, K=2048 |
+|---|---|---|---|---|---|
+| a16w16 v9, K=512 (bf16) | +26.1% | +11.7% | +21.8% | +7.1% | +3.8% |
+| a8w8, K=512 | +40.1% | +22.2% | +25.6% | +10.5% | +12.6% |
+| a4w4 v1, K=1024 | +39.5% | +24.1% | +30.2% | +14.9% | +16.8% |
+| 8-wave a16w16, K=512 (bf16) | +30.6% | +21.2% | +27.6% | +17.6% | +9.8% |
+| 8-wave a8w8, K=512 | +68.0% | +48.9% | +61.6% | +41.1% | +23.9% |
+| 8-wave a4w4 v2, K=1024 | +41.7% | +29.8% | +42.7% | +26.6% | +24.6% |
 
 Without the start halves, a16w16 v9, a8w8 and a4w4 v1 would lose up to 2% of their earlier TFLOPS at
 8192×8192, because the stores of all workgroups would reach only half of the memory channels at a time.

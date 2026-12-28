@@ -14,19 +14,19 @@ kernel versions, and the measured performance.
 |---|---|---|---|---|---|
 | **v0** | [`v0_sliceMN`](v0_sliceMN/README.md) | N-sliced `[128,8]` halves → `ds_read_u8` + `v_perm` | 3644 | 4336 | ~55% |
 | **v1** | [`v1_combineBsc`](v1_combineBsc/README.md) | combined `[256,8]` → `ds_read_b64_tr_b8` | 4217 | 5036 | ~80% |
-| **v2** | [`v2_mfma32x32x64`](v2_mfma32x32x64/README.md) | v1's combined `[256,8]`; **32×32×64 MFMA** | **4703** | **5097** | **~98%** |
+| **v2** | [`v2_mfma32x32x64`](v2_mfma32x32x64/README.md) | v1's combined `[256,8]`; **32×32×64 MFMA** | **4676** | **5126** | **~97%** |
 
 > [!IMPORTANT]
-> **v2 is the most efficient version and the fastest.** It leads v1 by 12% at K=8192, 4% at K=16384
-> (4915 vs 4728) and 1% at K=32768. v2 runs its loop at ~98% MFMA efficiency against v1's ~80%, but its
-> denser MFMA stream draws more power, so at the 1400 W cap the GPU runs it at a lower clock (1377 vs
+> **v2 is the most efficient version and the fastest.** It leads v1 by 11% at K=8192, 4% at K=16384
+> (4936 vs 4728) and 2% at K=32768. v2 runs its loop at ~97% MFMA efficiency against v1's ~80%, but its
+> denser MFMA stream draws more power, so at the 1400 W cap the GPU runs it at a lower clock (1392 vs
 > 1704 MHz in the window at K=32768), which takes most of the margin back. Only v2 has the start
 > halves and the shorter epilogue of
 > [`a16w16/v9` §4 and §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#4-a-shorter-epilogue); the
 > epilogue matters most at small K. `bench.py` defaults to v2 (`--version 2`).
 
 **v2** ([`v2_mfma32x32x64`](v2_mfma32x32x64/README.md)) widens the MFMA **16×16×128 → 32×32×64**
-with a width-matched, bank-conflict-free LDS layout. That lifts loop MFMA efficiency to **~98%**
+with a width-matched, bank-conflict-free LDS layout. That lifts loop MFMA efficiency to **~97%**
 and keeps it **spill-free at 256 VGPRs**, where v0 and v1 spill 26 and 12.
 
 **v1** eliminates v0's B-scale `v_perm` and is worth **+15% to +16%** over v0 at every K. It is the step v2 builds on.

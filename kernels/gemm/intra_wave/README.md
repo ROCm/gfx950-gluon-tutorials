@@ -69,14 +69,14 @@ timed window, the median of four traces for a16w16 v9, a8w8 and a4w4 v1 with `ll
 | kernel | `base` | `llir` | `llir+amdgcnas` |
 |---|---|---|---|
 | a16w16 v7 | 1154 TFLOPS, 56.0% | 1475, 91.6% | 1476, 93.3% |
-| a16w16 v9 | 1286, 72.0% | 1514, 93.4% | 1529, 96.5% |
-| a8w8      | 2851, 70.3% | 3213, 91.9% | 3311, 97.2% |
-| a4w4 v1   | 4721, 65.3% | 5442, 83.3% | 5628, 91.4% |
+| a16w16 v9 | 1280, 71.6% | 1513, 93.9% | 1528, 96.4% |
+| a8w8      | 2880, 71.2% | 3196, 93.3% | 3294, 97.1% |
+| a4w4 v1   | 4707, 64.9% | 5442, 83.0% | 5618, 91.3% |
 
-The MFMA scheduler is the large step: +13% to +28% of throughput and 18–36 points of MFMA
+The MFMA scheduler is the large step: +11% to +28% of throughput and 18–36 points of MFMA
 efficiency, because the stock scheduler does not interleave the MFMA and memory streams. amdgcnas
-adds another 1.7–8.1 points of efficiency — most on MXFP4, where the scale pipeline leaves the densest
-SALU activity — worth up to 3.4% of throughput. The pins do their work underneath both: measured on
+adds another 1.7–8.3 points of efficiency — most on MXFP4, where the scale pipeline leaves the densest
+SALU activity — worth up to 3.2% of throughput. The pins do their work underneath both: measured on
 v7 with and without them, they take the `llir` loop from 116 `v_accvgpr_*` copies to none (+7.4%)
 ([v7 §4.3](a16w16/v7_sliceN/README.md#43-pinning-the-accumulators-cd_regclass)), and amdgcnas
 runs only on the pinned kernels, since it assumes the accumulators are in AGPRs. The kernels
@@ -147,7 +147,7 @@ python ../../../scripts/run_perf_table.py --kernel a16w16 --versions 8 --configs
 
 ## 3. FP16: The Optimization Journey
 
-The [a16w16/](a16w16/) directory documents a step-by-step optimization journey from a naive 542 TFLOPS baseline to a near-optimal 1529 TFLOPS implementation—a **~2.8× improvement** through 10 versions (v0–v9).
+The [a16w16/](a16w16/) directory documents a step-by-step optimization journey from a naive 542 TFLOPS baseline to a near-optimal 1528 TFLOPS implementation—a **~2.8× improvement** through 10 versions (v0–v9).
 
 **Start here** to learn how to write high-performance Gluon kernels. Then proceed to [a8w8/](a8w8/) and [a4w4/](a4w4/) in that order.
 
