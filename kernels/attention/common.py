@@ -38,6 +38,21 @@ def remap_xcd(pid, GRID_MN, NUM_XCDS: gl.constexpr = 8):
 
 
 @gluon.jit
+def xcd_runs(pid, total, NUM_XCDS: gl.constexpr = 8, NUM_CUS: gl.constexpr = 256):
+    """Map program ID to tile so that every XCD gets a run of consecutive tiles.
+
+    The GPU hands out workgroups round-robin, so workgroup ``pid`` runs on XCD
+    ``pid % NUM_XCDS``, and ``NUM_CUS`` of them run at the same time. Within each such batch,
+    this gives XCD 0 the first 1/8 of the tiles, XCD 1 the next 1/8, and so on. ``total`` is
+    the number of tiles; the last batch can be smaller than ``NUM_CUS``.
+    """
+    first = pid // NUM_CUS * NUM_CUS
+    size = min(total - first, NUM_CUS)
+    xcd = (pid - first) % NUM_XCDS
+    return first + xcd * (size // NUM_XCDS) + min(xcd, size % NUM_XCDS) + (pid - first) // NUM_XCDS
+
+
+@gluon.jit
 def _nan_propagating_max(a, b):
     return gl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
 

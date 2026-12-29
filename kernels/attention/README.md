@@ -202,7 +202,18 @@ reconciled rather than selected between.
 ## 4. Designing the loop
 
 One workgroup owns a `BLOCK_M`=256-row slab of the output for one head and walks all of K/V;
-the grid is `(HQ, ceil(S/BLOCK_M), B)`. Per tile there are eight things to do.
+the grid is `(HQ, ceil(S/BLOCK_M), B)`.
+
+Which slab a workgroup takes matters once there are many K/V heads. The GPU runs 256 workgroups at
+a time and hands them to its eight XCDs in turn, and the CUs of an XCD share an L2 cache. So
+`xcd_runs` ([`common.py`](common.py)) numbers the slabs rows first, then heads, then batches, and
+gives each XCD a run of consecutive ones. The workgroups of an XCD then read the K and V of as few
+heads as possible. With 256 heads at `S=8192`, an XCD works on one head at a time and each K and V
+is fetched from HBM about once; in the order of the grid it would work on 32 heads, and each K and V
+would be fetched 32 times. At the shape of [§9](#9-results), 8 heads × 32 slabs, both orders give
+one head to each XCD. `fmha_v3` still uses the order of the grid.
+
+Per tile there are eight things to do.
 
 ![the eight per-tile operations and their dependencies](images/tile_deps.svg)
 
