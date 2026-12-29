@@ -86,6 +86,9 @@ gemm/
         └── v2_mfma32x32x64/     #   32×32×64 MFMA + conflict-free LDS layout
 ```
 
+> [!NOTE]
+> **Matrix size.** The kernels calculate tile offsets in 32-bit integers, which keeps them simple. `A`, `B` and `C` can therefore have at most 2³¹ elements each (packed MXFP4 inputs: 2³¹ bytes, i.e. 2³² elements). With more, the offsets overflow and the kernel reads or writes outside the matrix. A production kernel would use 64-bit offsets.
+
 ## 3. Performance Summary
 
 Measured on one MI355X (gfx950) at its 1400 W power cap, Triton built from the [`gfx950-tutorial-v3.1`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.1) tag, with the tutorial's timing protocol
