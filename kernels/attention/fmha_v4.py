@@ -91,7 +91,7 @@ from common import (
     get_strides_from_layout,
     MetaData,
     nan_propagating_max,
-    remap_xcd,
+    xcd_runs,
 )
 
 
@@ -352,10 +352,14 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
     """
     num_warps: gl.constexpr = gl.num_warps()
 
-    off_h_q = gl.program_id(0)
-    off_h_q = remap_xcd(off_h_q, HQ)
-    start_m  = gl.program_id(1)
-    off_z    = gl.program_id(2)
+    # Number the tiles rows first, then heads, then batches, and give every XCD a run of
+    # consecutive ones: its CUs then share as few heads' K and V as possible.
+    NUM_M: gl.constexpr = (N_CTX + BLOCK_M - 1) // BLOCK_M
+    pid = gl.program_id(0) + HQ * (gl.program_id(1) + NUM_M * gl.program_id(2))
+    tile = xcd_runs(pid, HQ * NUM_M * gl.num_programs(2))
+    start_m = tile % NUM_M
+    off_h_q = tile // NUM_M % HQ
+    off_z   = tile // NUM_M // HQ
     off_h_k  = off_h_q * HK // HQ
 
     mma_layout: gl.constexpr = AMDMFMALayout(version=4, instr_shape=[32, 32, 16],

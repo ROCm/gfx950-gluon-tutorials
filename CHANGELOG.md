@@ -5,6 +5,41 @@ compiler / Triton evolution.
 
 ---
 
+## 2026-12-29 — `fmha_v4`: each XCD computes a run of tiles that share K and V
+
+`fmha_v4` hands out its tiles (256 query rows of one head) in a new order. Before, consecutive
+workgroups took consecutive heads, so with many heads each XCD read the K and V of up to 32 heads at
+the same time, and every head's K and V were fetched again for each 256 query rows. Now `xcd_runs`
+([`common.py`](kernels/attention/common.py)) gives each XCD a run of consecutive tiles, all query
+rows of a head first. The loop and the output bits are unchanged.
+
+TFLOPS before -> after, `D=128`, bf16, `bhsd`, tuned build, as many K/V heads as query heads:
+
+| heads | S=2048 | S=4096 | S=8192 | S=16384 |
+|---:|---|---|---|---|
+| 8 | 1127 -> 1133 | 1184 -> 1185 | 1260 -> 1263 | 1239 -> 1240 |
+| 32 | 1119 -> 1137 | 1186 -> 1186 | 1224 -> 1225 | 1235 -> 1237 |
+| 64 | 1117 -> 1135 | 1215 -> 1208 | 1235 -> 1221 | 1215 -> 1236 |
+| 96 | 1121 -> 1134 | 1203 -> 1192 | 1164 -> 1221 | 1181 -> 1237 |
+| 128 | 1114 -> 1135 | 1167 -> 1188 | 1140 -> 1215 | 1152 -> 1236 |
+| 192 | 1093 -> 1135 | 1050 -> 1202 | 1080 -> 1220 | 1086 -> 1235 |
+| 256 | 989 -> 1134 | 1016 -> 1197 | 1047 -> 1228 | 1035 -> 1270 |
+
+Each cell is the median of seven MI355X (1400 W power cap, default settings), and every GPU timed both
+versions. The batch size is 1 to 32, so that every problem fills the GPU.
+
+- **Up to 64 heads** nothing changes beyond the spread between GPUs. That includes the shape of the README's
+  tables (32 batches of 8 heads), where both orders give one head to each XCD. The README numbers
+  stay as they are.
+- **From 96 heads on** long sequences gain. With 64 to 128 heads the result depends on the GPU: a single
+  one can be up to 3.5% slower.
+- **Why it is faster:** at 256 heads and S=8192, K and V are fetched from HBM about once per launch
+  instead of 32 times. The kernel didn't wait for these reads: both orders take the same number of
+  cycles within 1%. But without them the GPU runs at a higher clock under load (1453 instead of 1249 MHz).
+- `fmha_v3` keeps the old order.
+
+---
+
 ## 2026-12-25 — One timing method for every `bench.py`, one Triton pin (`gfx950-tutorial-v3.1`)
 
 Every `bench.py`, `run_perf_table.py`, `collect_perf.py` and `fa_kernel_time.py` now times with
