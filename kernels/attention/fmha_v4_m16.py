@@ -78,13 +78,7 @@ from triton.experimental.gluon.language.amd.cdna4 import async_copy as cdna4_asy
 from triton.experimental.gluon.language.amd.cdna4 import buffer_load
 from triton.experimental.gluon.language.amd.cdna4 import mfma as mfma_cdna4
 
-from common import (
-    MetaData,
-    get_shape_from_layout,
-    get_strides_from_layout,
-    nan_propagating_max,
-    remap_xcd,
-)
+from common import MetaData, get_shape_from_layout, get_strides_from_layout, nan_propagating_max, remap_xcd
 from fmha_v4_map_elementwise import rescale_acc_pack64
 
 BLOCK_M = 256
@@ -146,14 +140,7 @@ def _origin(qk, m_run, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr, ONLINE:
 
 
 @gluon.jit
-def _vec1(
-    qk,
-    m,
-    qk_scale: gl.constexpr,
-    SCALE_ON_Q: gl.constexpr,
-    ONLINE: gl.constexpr,
-    EXPQ: gl.constexpr,
-):
+def _vec1(qk, m, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr, ONLINE: gl.constexpr, EXPQ: gl.constexpr):
     """VEC1 (dot2 cluster): exp2 of the first EXPQ column quarters; the rest stay raw."""
     lo, hi = _split_halves(qk)
     s0, s1 = _split_halves(lo)
@@ -166,19 +153,8 @@ def _vec1(
 
 
 @gluon.jit
-def _vec2(
-    s0,
-    s1,
-    s2,
-    s3,
-    m,
-    p_dot_layout: gl.constexpr,
-    qk_scale: gl.constexpr,
-    SCALE_ON_Q: gl.constexpr,
-    ONLINE: gl.constexpr,
-    EXPQ: gl.constexpr,
-    dtype: gl.constexpr,
-):
+def _vec2(s0, s1, s2, s3, m, p_dot_layout: gl.constexpr, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr,
+          ONLINE: gl.constexpr, EXPQ: gl.constexpr, dtype: gl.constexpr):
     """VEC2 (dot1 cluster): exp2 of the remaining quarters, cast P for the PV MFMA."""
     if EXPQ < 1:
         s0 = _exp2(s0, m, qk_scale, SCALE_ON_Q, ONLINE)
@@ -209,12 +185,8 @@ def _rescale_pack8(x0, x1, x2, x3, x4, x5, x6, x7, a0, a1, a2, a3, a4, a5, a6, a
 def _rescale(acc, l_i, alpha, ONLINE: gl.constexpr):
     """O, l *= alpha; skipped per wave (s_cbranch_execz) when no row of the wave moved."""
     if ONLINE:
-        (acc,) = gl.map_elementwise(
-            rescale_acc_pack64, acc, gl.broadcast(alpha[:, None], acc)[0], pack=64
-        )
-        (l_i,) = gl.map_elementwise(
-            _rescale_pack8, l_i, gl.broadcast(alpha[:, None], l_i)[0], pack=8
-        )
+        (acc,) = gl.map_elementwise(rescale_acc_pack64, acc, gl.broadcast(alpha[:, None], acc)[0], pack=64)
+        (l_i,) = gl.map_elementwise(_rescale_pack8, l_i, gl.broadcast(alpha[:, None], l_i)[0], pack=8)
     return acc, l_i
 
 
@@ -224,41 +196,15 @@ def _rescale(acc, l_i, alpha, ONLINE: gl.constexpr):
 
 
 @gluon.jit
-def _tile(
-    q_dot,
-    kt_dot,
-    kt_smem,
-    v_smem,
-    k_next,
-    v_next,
-    kt_off,
-    v_off,
-    ones,
-    acc,
-    l_i,
-    m_run,
-    alpha,
-    s0,
-    s1,
-    s2,
-    s3,
-    SLOT: gl.constexpr,
-    kt_dot_layout: gl.constexpr,
-    v_dot_layout: gl.constexpr,
-    p_dot_layout: gl.constexpr,
-    qk_scale: gl.constexpr,
-    SCALE_ON_Q: gl.constexpr,
-    ONLINE: gl.constexpr,
-    EXPQ: gl.constexpr,
-):
+def _tile(q_dot, kt_dot, kt_smem, v_smem, k_next, v_next, kt_off, v_off, ones,
+          acc, l_i, m_run, alpha, s0, s1, s2, s3,
+          SLOT: gl.constexpr, kt_dot_layout: gl.constexpr, v_dot_layout: gl.constexpr,
+          p_dot_layout: gl.constexpr, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr,
+          ONLINE: gl.constexpr, EXPQ: gl.constexpr):
     """Finish tile t (P[t] V[t]) and start tile t+1; K[t+3], V[t+2] go into the free LDS slots."""
     with warp_pipeline_stage("dot1"):
-        qk = mfma_cdna4(
-            q_dot, kt_dot, gl.zeros([acc.shape[0], kt_dot.shape[1]], gl.float32, acc.type.layout)
-        )
-        p_dot = _vec2(
-            s0, s1, s2, s3, m_run, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ, q_dot.dtype
-        )
+        qk = mfma_cdna4(q_dot, kt_dot, gl.zeros([acc.shape[0], kt_dot.shape[1]], gl.float32, acc.type.layout))
+        p_dot = _vec2(s0, s1, s2, s3, m_run, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ, q_dot.dtype)
     cdna4_async.wait_group(1)
     with warp_pipeline_stage("mem1"):
         v_dot = cdna4_async.load_shared_relaxed(v_smem.index(SLOT), v_dot_layout)
@@ -279,40 +225,17 @@ def _tile(
 
 
 @gluon.jit
-def _drain_tile(
-    q_smem,
-    kt_dot,
-    v_slot,
-    ones,
-    acc,
-    l_i,
-    m_run,
-    alpha,
-    s0,
-    s1,
-    s2,
-    s3,
-    WAIT: gl.constexpr,
-    mma_layout: gl.constexpr,
-    q_dot_layout: gl.constexpr,
-    p_dot_layout: gl.constexpr,
-    v_dot_layout: gl.constexpr,
-    qk_scale: gl.constexpr,
-    SCALE_ON_Q: gl.constexpr,
-    ONLINE: gl.constexpr,
-    EXPQ: gl.constexpr,
-):
+def _drain_tile(q_smem, kt_dot, v_slot, ones, acc, l_i, m_run, alpha, s0, s1, s2, s3, WAIT: gl.constexpr,
+                mma_layout: gl.constexpr, q_dot_layout: gl.constexpr, p_dot_layout: gl.constexpr,
+                v_dot_layout: gl.constexpr, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr,
+                ONLINE: gl.constexpr, EXPQ: gl.constexpr):
     """Unpipelined _tile body for the drain (no prefetch). Q is re-read from LDS, and V
     is read only after QK so K and V registers are never live together."""
     q_dot = cdna4_async.load_shared_relaxed(q_smem, q_dot_layout)
-    qk = mfma_cdna4(
-        q_dot, kt_dot, gl.zeros([acc.shape[0], kt_dot.shape[1]], gl.float32, mma_layout)
-    )
+    qk = mfma_cdna4(q_dot, kt_dot, gl.zeros([acc.shape[0], kt_dot.shape[1]], gl.float32, mma_layout))
     cdna4_async.wait_group(WAIT)
     v_dot = cdna4_async.load_shared_relaxed(v_slot, v_dot_layout)
-    p_dot = _vec2(
-        s0, s1, s2, s3, m_run, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ, q_dot.dtype
-    )
+    p_dot = _vec2(s0, s1, s2, s3, m_run, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ, q_dot.dtype)
     acc = mfma_cdna4(p_dot, v_dot, acc)
     l_i = mfma_cdna4(p_dot, ones, l_i)
     m_run, alpha = _origin(qk, m_run, qk_scale, SCALE_ON_Q, ONLINE)
@@ -322,41 +245,20 @@ def _drain_tile(
 
 
 @gluon.jit
-def _kv_pass(
-    q_smem,
-    kt_smem,
-    v_smem,
-    k_base,
-    v_base,
-    stride_kn,
-    stride_kk,
-    stride_vk,
-    stride_vn,
-    mma_layout: gl.constexpr,
-    q_dot_layout: gl.constexpr,
-    kt_dot_layout: gl.constexpr,
-    p_dot_layout: gl.constexpr,
-    v_dot_layout: gl.constexpr,
-    kt_async_layout: gl.constexpr,
-    v_async_layout: gl.constexpr,
-    qk_scale: gl.constexpr,
-    SCALE_ON_Q: gl.constexpr,
-    N_CTX: gl.constexpr,
-    ONLINE: gl.constexpr,
-):
+def _kv_pass(q_smem, kt_smem, v_smem, k_base, v_base, stride_kn, stride_kk, stride_vk, stride_vn,
+             mma_layout: gl.constexpr, q_dot_layout: gl.constexpr, kt_dot_layout: gl.constexpr,
+             p_dot_layout: gl.constexpr, v_dot_layout: gl.constexpr,
+             kt_async_layout: gl.constexpr, v_async_layout: gl.constexpr,
+             qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr, N_CTX: gl.constexpr, ONLINE: gl.constexpr):
     """All N_CTX keys for one Q block. Returns un-normalized O, l [M, 16] and the row origin."""
     BLOCK_M: gl.constexpr = q_smem.shape[0]
     BLOCK_N: gl.constexpr = kt_smem.shape[2]
     D: gl.constexpr = q_smem.shape[1]
     NUM_BLOCKS: gl.constexpr = N_CTX // BLOCK_N
-    kt_off = (
-        gl.arange(0, D, layout=gl.SliceLayout(1, kt_async_layout))[:, None] * stride_kk
-        + gl.arange(0, BLOCK_N, layout=gl.SliceLayout(0, kt_async_layout))[None, :] * stride_kn
-    )
-    v_off = (
-        gl.arange(0, BLOCK_N, layout=gl.SliceLayout(1, v_async_layout))[:, None] * stride_vk
-        + gl.arange(0, D, layout=gl.SliceLayout(0, v_async_layout))[None, :] * stride_vn
-    )
+    kt_off = (gl.arange(0, D, layout=gl.SliceLayout(1, kt_async_layout))[:, None] * stride_kk
+              + gl.arange(0, BLOCK_N, layout=gl.SliceLayout(0, kt_async_layout))[None, :] * stride_kn)
+    v_off = (gl.arange(0, BLOCK_N, layout=gl.SliceLayout(1, v_async_layout))[:, None] * stride_vk
+             + gl.arange(0, D, layout=gl.SliceLayout(0, v_async_layout))[None, :] * stride_vn)
     kt_step = BLOCK_N * stride_kn
     v_step = BLOCK_N * stride_vk
     # How many exp2 quarters VEC1 does (dot2) vs VEC2 (dot1). Online: dot2 already
@@ -402,149 +304,38 @@ def _kv_pass(
     for pair in tl.range(0, (NUM_BLOCKS - 3) // 2):
         t = 2 * pair
         kt_dot, acc, l_i, m_run, alpha, s0, s1, s2, s3 = _tile(
-            q_dot,
-            kt_dot,
-            kt_smem,
-            v_smem,
-            k_base + (t + 3) * kt_step,
-            v_base + (t + 2) * v_step,
-            kt_off,
-            v_off,
-            ones,
-            acc,
-            l_i,
-            m_run,
-            alpha,
-            s0,
-            s1,
-            s2,
-            s3,
-            0,
-            kt_dot_layout,
-            v_dot_layout,
-            p_dot_layout,
-            qk_scale,
-            SCALE_ON_Q,
-            ONLINE,
-            EXPQ,
-        )
+            q_dot, kt_dot, kt_smem, v_smem, k_base + (t + 3) * kt_step, v_base + (t + 2) * v_step,
+            kt_off, v_off, ones, acc, l_i, m_run, alpha, s0, s1, s2, s3,
+            0, kt_dot_layout, v_dot_layout, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ)
         kt_dot, acc, l_i, m_run, alpha, s0, s1, s2, s3 = _tile(
-            q_dot,
-            kt_dot,
-            kt_smem,
-            v_smem,
-            k_base + (t + 4) * kt_step,
-            v_base + (t + 3) * v_step,
-            kt_off,
-            v_off,
-            ones,
-            acc,
-            l_i,
-            m_run,
-            alpha,
-            s0,
-            s1,
-            s2,
-            s3,
-            1,
-            kt_dot_layout,
-            v_dot_layout,
-            p_dot_layout,
-            qk_scale,
-            SCALE_ON_Q,
-            ONLINE,
-            EXPQ,
-        )
+            q_dot, kt_dot, kt_smem, v_smem, k_base + (t + 4) * kt_step, v_base + (t + 3) * v_step,
+            kt_off, v_off, ones, acc, l_i, m_run, alpha, s0, s1, s2, s3,
+            1, kt_dot_layout, v_dot_layout, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ)
     if (NUM_BLOCKS - 3) % 2 == 1:  # one even tile left over (tile n-4)
         t = NUM_BLOCKS - 4
         kt_dot, acc, l_i, m_run, alpha, s0, s1, s2, s3 = _tile(
-            q_dot,
-            kt_dot,
-            kt_smem,
-            v_smem,
-            k_base + (t + 3) * kt_step,
-            v_base + (t + 2) * v_step,
-            kt_off,
-            v_off,
-            ones,
-            acc,
-            l_i,
-            m_run,
-            alpha,
-            s0,
-            s1,
-            s2,
-            s3,
-            0,
-            kt_dot_layout,
-            v_dot_layout,
-            p_dot_layout,
-            qk_scale,
-            SCALE_ON_Q,
-            ONLINE,
-            EXPQ,
-        )
+            q_dot, kt_dot, kt_smem, v_smem, k_base + (t + 3) * kt_step, v_base + (t + 2) * v_step,
+            kt_off, v_off, ones, acc, l_i, m_run, alpha, s0, s1, s2, s3,
+            0, kt_dot_layout, v_dot_layout, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ)
 
     # Drain: tiles n-3, n-2, n-1 (no further K prefetch). Tile i lives in slot i % 2.
     S3: gl.constexpr = (NUM_BLOCKS - 3) % 2
     S2: gl.constexpr = (NUM_BLOCKS - 2) % 2
     S1: gl.constexpr = (NUM_BLOCKS - 1) % 2
     acc, l_i, m_run, alpha, s0, s1, s2, s3 = _drain_tile(
-        q_smem,
-        kt_dot,
-        v_smem.index(S3),
-        ones,
-        acc,
-        l_i,
-        m_run,
-        alpha,
-        s0,
-        s1,
-        s2,
-        s3,
-        2,
-        mma_layout,
-        q_dot_layout,
-        p_dot_layout,
-        v_dot_layout,
-        qk_scale,
-        SCALE_ON_Q,
-        ONLINE,
-        EXPQ,
-    )
+        q_smem, kt_dot, v_smem.index(S3), ones, acc, l_i, m_run, alpha, s0, s1, s2, s3, 2,
+        mma_layout, q_dot_layout, p_dot_layout, v_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ)
     gl.barrier()  # WAR: V[n-3] reads vs V[n-1] landing in the same slot
     cdna4_async.buffer_load_to_shared(v_smem.index(S1), v_base + (NUM_BLOCKS - 1) * v_step, v_off)
     cdna4_async.commit_group()
     cdna4_async.wait_group(2)
     kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(S1), kt_dot_layout)
     acc, l_i, m_run, alpha, s0, s1, s2, s3 = _drain_tile(
-        q_smem,
-        kt_dot,
-        v_smem.index(S2),
-        ones,
-        acc,
-        l_i,
-        m_run,
-        alpha,
-        s0,
-        s1,
-        s2,
-        s3,
-        1,
-        mma_layout,
-        q_dot_layout,
-        p_dot_layout,
-        v_dot_layout,
-        qk_scale,
-        SCALE_ON_Q,
-        ONLINE,
-        EXPQ,
-    )
+        q_smem, kt_dot, v_smem.index(S2), ones, acc, l_i, m_run, alpha, s0, s1, s2, s3, 1,
+        mma_layout, q_dot_layout, p_dot_layout, v_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ)
     cdna4_async.wait_group(0)
     v_dot = cdna4_async.load_shared_relaxed(v_smem.index(S1), v_dot_layout)
-    p_dot = _vec2(
-        s0, s1, s2, s3, m_run, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ, q_dot.dtype
-    )
+    p_dot = _vec2(s0, s1, s2, s3, m_run, p_dot_layout, qk_scale, SCALE_ON_Q, ONLINE, EXPQ, q_dot.dtype)
     acc = mfma_cdna4(p_dot, v_dot, acc)
     l_i = mfma_cdna4(p_dot, ones, l_i)
     return acc, l_i, m_run
@@ -558,57 +349,23 @@ def _kv_pass(
 def get_gluon_cdna_autotune_configs():
     # amdgpu-agpr-alloc=0: keep accumulators in VGPRs (see fmha_v4.py).
     return [
-        triton.Config(
-            {
-                "BLOCK_M": BLOCK_M,
-                "BLOCK_N": BLOCK_N,
-                "waves_per_eu": 2,
-                "llvm_fn_attrs": (("amdgpu-agpr-alloc", "0,0"),),
-            },
-            num_warps=NUM_WARPS,
-        ),
+        triton.Config({"BLOCK_M": BLOCK_M, "BLOCK_N": BLOCK_N, "waves_per_eu": 2,
+                       "llvm_fn_attrs": (("amdgpu-agpr-alloc", "0,0"),)}, num_warps=NUM_WARPS),
     ]
 
 
 @triton.autotune(configs=get_gluon_cdna_autotune_configs(), key=["IS_CAUSAL", "N_CTX", "HQ", "HK"])
 @gluon.jit
-def gluon_attn_fwd(
-    Q,
-    K,
-    V,
-    SM_SCALE: gl.constexpr,
-    L,
-    Out,
-    stride_qz,
-    stride_qh,
-    stride_qm,
-    stride_qk,
-    stride_kz,
-    stride_kh,
-    stride_kn,
-    stride_kk,
-    stride_vz,
-    stride_vh,
-    stride_vk,
-    stride_vn,
-    stride_oz,
-    stride_oh,
-    stride_om,
-    stride_on,
-    HQ: gl.constexpr,
-    HK: gl.constexpr,
-    N_CTX: gl.constexpr,
-    IS_CAUSAL: gl.constexpr,
-    BLOCK_M: gl.constexpr,
-    BLOCK_DMODEL: gl.constexpr,
-    BLOCK_N: gl.constexpr,
-    SCALE_ON_Q: gl.constexpr = True,
-    SPECULATE: gl.constexpr = True,
-):
+def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
+                   stride_qz, stride_qh, stride_qm, stride_qk,
+                   stride_kz, stride_kh, stride_kn, stride_kk,
+                   stride_vz, stride_vh, stride_vk, stride_vn,
+                   stride_oz, stride_oh, stride_om, stride_on,
+                   HQ: gl.constexpr, HK: gl.constexpr, N_CTX: gl.constexpr, IS_CAUSAL: gl.constexpr,
+                   BLOCK_M: gl.constexpr, BLOCK_DMODEL: gl.constexpr, BLOCK_N: gl.constexpr,
+                   SCALE_ON_Q: gl.constexpr = True, SPECULATE: gl.constexpr = True):
     """Grid: (HQ, cdiv(N_CTX, BLOCK_M), batch). Non-causal, D=128, N_CTX % 64 == 0, N_CTX >= 192."""
-    gl.static_assert(
-        BLOCK_DMODEL == 128 and BLOCK_N == 64 and N_CTX % BLOCK_N == 0 and N_CTX >= 3 * BLOCK_N
-    )
+    gl.static_assert(BLOCK_DMODEL == 128 and BLOCK_N == 64 and N_CTX % BLOCK_N == 0 and N_CTX >= 3 * BLOCK_N)
     num_warps: gl.constexpr = gl.num_warps()
     off_h_q = remap_xcd(gl.program_id(0), HQ)
     start_m = gl.program_id(1)
@@ -618,161 +375,66 @@ def gluon_attn_fwd(
     ZERO_ORIGIN: gl.constexpr = SPECULATE and Q.dtype.element_ty == gl.bfloat16
 
     # -- Layouts --------------------------------------------------------------
-    mma_layout: gl.constexpr = AMDMFMALayout(
-        version=4,
-        instr_shape=[16, 16, 32],
-        transposed=True,
-        warps_per_cta=[num_warps, 1],
-        tiles_per_warp=[2, 1],
-    )
+    mma_layout: gl.constexpr = AMDMFMALayout(version=4, instr_shape=[16, 16, 32], transposed=True,
+                                             warps_per_cta=[num_warps, 1], tiles_per_warp=[2, 1])
     q_dot_layout: gl.constexpr = DotOperandLayout(operand_index=0, parent=mma_layout, k_width=8)
     kt_dot_layout: gl.constexpr = DotOperandLayout(operand_index=1, parent=mma_layout, k_width=8)
     p_dot_layout: gl.constexpr = DotOperandLayout(operand_index=0, parent=mma_layout, k_width=4)
     v_dot_layout: gl.constexpr = DotOperandLayout(operand_index=1, parent=mma_layout, k_width=4)
     mma_m_layout: gl.constexpr = gl.SliceLayout(dim=1, parent=mma_layout)
-    q_load_layout: gl.constexpr = gl.BlockedLayout(
-        size_per_thread=[1, 16], threads_per_warp=[8, 8], warps_per_cta=[num_warps, 1], order=[1, 0]
-    )
+    q_load_layout: gl.constexpr = gl.BlockedLayout(size_per_thread=[1, 16], threads_per_warp=[8, 8],
+                                                   warps_per_cta=[num_warps, 1], order=[1, 0])
     # K^T [D, N] and V [N, D] land in LDS through buffer_load_to_shared; one 16-byte
     # granule per register base, padded 16 elements every 512 to break bank conflicts.
     kt_async_layout: gl.constexpr = DistributedLinearLayout(
         reg_bases=[[1, 0], [2, 0], [4, 0], [0, 8]],
         lane_bases=[[8, 0], [16, 0], [32, 0], [64, 0], [0, 16], [0, 32]],
-        warp_bases=[[0, 1], [0, 2], [0, 4]],
-        block_bases=[],
-        shape=[BLOCK_DMODEL, BLOCK_N],
-    )
+        warp_bases=[[0, 1], [0, 2], [0, 4]], block_bases=[], shape=[BLOCK_DMODEL, BLOCK_N])
     v_async_layout: gl.constexpr = DistributedLinearLayout(
         reg_bases=[[0, 1], [0, 2], [0, 4], [8, 0]],
         lane_bases=[[0, 8], [0, 16], [0, 32], [0, 64], [16, 0], [32, 0]],
-        warp_bases=[[1, 0], [2, 0], [4, 0]],
-        block_bases=[],
-        shape=[BLOCK_N, BLOCK_DMODEL],
-    )
+        warp_bases=[[1, 0], [2, 0], [4, 0]], block_bases=[], shape=[BLOCK_N, BLOCK_DMODEL])
     kt_smem_layout: gl.constexpr = PaddedSharedLayout(
         interval_padding_pairs=[[512, 16]],
-        offset_bases=[
-            [1, 0],
-            [2, 0],
-            [4, 0],
-            [8, 0],
-            [16, 0],
-            [32, 0],
-            [64, 0],
-            [0, 16],
-            [0, 32],
-            [0, 1],
-            [0, 2],
-            [0, 4],
-            [0, 8],
-        ],
-        cga_layout=[],
-        shape=[BLOCK_DMODEL, BLOCK_N],
-    )
+        offset_bases=[[1, 0], [2, 0], [4, 0], [8, 0], [16, 0], [32, 0], [64, 0],
+                      [0, 16], [0, 32], [0, 1], [0, 2], [0, 4], [0, 8]],
+        cga_layout=[], shape=[BLOCK_DMODEL, BLOCK_N])
     v_smem_layout: gl.constexpr = PaddedSharedLayout(
         interval_padding_pairs=[[512, 16]],
-        offset_bases=[
-            [0, 1],
-            [0, 2],
-            [0, 4],
-            [0, 8],
-            [0, 16],
-            [0, 32],
-            [0, 64],
-            [16, 0],
-            [32, 0],
-            [1, 0],
-            [2, 0],
-            [4, 0],
-            [8, 0],
-        ],
-        cga_layout=[],
-        shape=[BLOCK_N, BLOCK_DMODEL],
-    )
+        offset_bases=[[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [0, 32], [0, 64],
+                      [16, 0], [32, 0], [1, 0], [2, 0], [4, 0], [8, 0]],
+        cga_layout=[], shape=[BLOCK_N, BLOCK_DMODEL])
 
     k_base = K + off_z * stride_kz + off_h_k * stride_kh
     v_base = V + off_z * stride_vz + off_h_k * stride_vh
 
     # -- Q: load, fold qk_scale in once, keep it in LDS (re-read by drain / rerun) --
-    q_smem = gl.allocate_shared_memory(
-        Q.dtype.element_ty,
-        [BLOCK_M, BLOCK_DMODEL],
-        layout=gl.SwizzledSharedLayout(vec=8, per_phase=1, max_phase=16, order=[1, 0]),
-    )
+    q_smem = gl.allocate_shared_memory(Q.dtype.element_ty, [BLOCK_M, BLOCK_DMODEL],
+                                       layout=gl.SwizzledSharedLayout(vec=8, per_phase=1, max_phase=16, order=[1, 0]))
     q_rows = gl.arange(0, BLOCK_M, layout=gl.SliceLayout(1, q_load_layout))
     q_cols = gl.arange(0, BLOCK_DMODEL, layout=gl.SliceLayout(0, q_load_layout))
-    q = buffer_load(
-        Q + off_z * stride_qz + off_h_q * stride_qh + start_m * BLOCK_M * stride_qm,
-        q_rows[:, None] * stride_qm + q_cols[None, :] * stride_qk,
-        mask=(start_m * BLOCK_M + q_rows)[:, None] < N_CTX,
-        other=0.0,
-    )
+    q = buffer_load(Q + off_z * stride_qz + off_h_q * stride_qh + start_m * BLOCK_M * stride_qm,
+                    q_rows[:, None] * stride_qm + q_cols[None, :] * stride_qk,
+                    mask=(start_m * BLOCK_M + q_rows)[:, None] < N_CTX, other=0.0)
     if SCALE_ON_Q:
         q = (q.to(gl.float32) * qk_scale).to(Q.dtype.element_ty)
     q_smem.store(q)
-    kt_smem = gl.allocate_shared_memory(
-        Q.dtype.element_ty, [2, BLOCK_DMODEL, BLOCK_N], layout=kt_smem_layout
-    )
-    v_smem = gl.allocate_shared_memory(
-        Q.dtype.element_ty, [2, BLOCK_N, BLOCK_DMODEL], layout=v_smem_layout
-    )
+    kt_smem = gl.allocate_shared_memory(Q.dtype.element_ty, [2, BLOCK_DMODEL, BLOCK_N], layout=kt_smem_layout)
+    v_smem = gl.allocate_shared_memory(Q.dtype.element_ty, [2, BLOCK_N, BLOCK_DMODEL], layout=v_smem_layout)
 
     # -- K/V pass: zero origin first (bf16), online origin if any row fails ---
-    acc, l_i, m_run = _kv_pass(
-        q_smem,
-        kt_smem,
-        v_smem,
-        k_base,
-        v_base,
-        stride_kn,
-        stride_kk,
-        stride_vk,
-        stride_vn,
-        mma_layout,
-        q_dot_layout,
-        kt_dot_layout,
-        p_dot_layout,
-        v_dot_layout,
-        kt_async_layout,
-        v_async_layout,
-        qk_scale,
-        SCALE_ON_Q,
-        N_CTX,
-        not ZERO_ORIGIN,
-    )
+    acc, l_i, m_run = _kv_pass(q_smem, kt_smem, v_smem, k_base, v_base, stride_kn, stride_kk, stride_vk, stride_vn,
+                               mma_layout, q_dot_layout, kt_dot_layout, p_dot_layout, v_dot_layout,
+                               kt_async_layout, v_async_layout, qk_scale, SCALE_ON_Q, N_CTX, not ZERO_ORIGIN)
     if ZERO_ORIGIN:
         l_row = gl.max(l_i, axis=1)
         o_max = nan_propagating_max(gl.abs(acc), axis=1)
-        row_ok = (
-            (l_row >= 8.673617379884035e-19)
-            & (l_row <= 3.4028234663852886e38)
-            & (o_max <= 3.4028234663852886e38)
-        )
-        if (
-            gl.sum(gl.where(row_ok, 0, 1), axis=0) > 0
-        ):  # CTA-uniform: every wave must rerun together
-            acc, l_i, m_run = _kv_pass(
-                q_smem,
-                kt_smem,
-                v_smem,
-                k_base,
-                v_base,
-                stride_kn,
-                stride_kk,
-                stride_vk,
-                stride_vn,
-                mma_layout,
-                q_dot_layout,
-                kt_dot_layout,
-                p_dot_layout,
-                v_dot_layout,
-                kt_async_layout,
-                v_async_layout,
-                qk_scale,
-                SCALE_ON_Q,
-                N_CTX,
-                True,
-            )
+        row_ok = (l_row >= 8.673617379884035e-19) & (l_row <= 3.4028234663852886e38) & (o_max <= 3.4028234663852886e38)
+        if gl.sum(gl.where(row_ok, 0, 1), axis=0) > 0:  # CTA-uniform: every wave must rerun together
+            acc, l_i, m_run = _kv_pass(q_smem, kt_smem, v_smem, k_base, v_base, stride_kn, stride_kk, stride_vk,
+                                       stride_vn, mma_layout, q_dot_layout, kt_dot_layout, p_dot_layout,
+                                       v_dot_layout, kt_async_layout, v_async_layout, qk_scale, SCALE_ON_Q,
+                                       N_CTX, True)
 
     # -- Epilogue: normalize, store O and LSE --------------------------------
     l_row = gl.convert_layout(gl.max(l_i, axis=1), mma_m_layout)
@@ -780,13 +442,7 @@ def gluon_attn_fwd(
     o_layout: gl.constexpr = gl.to_linear_layout(mma_layout, [BLOCK_M, BLOCK_DMODEL])
     o_rows = start_m * BLOCK_M + gl.arange(0, BLOCK_M, layout=gl.SliceLayout(1, o_layout))
     o_cols = gl.arange(0, BLOCK_DMODEL, layout=gl.SliceLayout(0, o_layout))
-    o_ptrs = (
-        Out
-        + off_z * stride_oz
-        + off_h_q * stride_oh
-        + o_rows[:, None] * stride_om
-        + o_cols[None, :] * stride_on
-    )
+    o_ptrs = Out + off_z * stride_oz + off_h_q * stride_oh + o_rows[:, None] * stride_om + o_cols[None, :] * stride_on
     o_val = gl.convert_layout(acc.to(Out.dtype.element_ty), o_layout, assert_trivial=True)
     gl.store(o_ptrs, o_val, mask=o_rows[:, None] < N_CTX)
     lse_rows = start_m * BLOCK_M + gl.arange(0, BLOCK_M, layout=mma_m_layout)
@@ -799,9 +455,8 @@ def gluon_attn_fwd(
 # ---------------------------------------------------------------------------
 
 
-def run_gluon_attention(
-    q, k, v, o, metadata: MetaData, scale_on_q: bool = True, M=None, speculate: bool = True
-):
+def run_gluon_attention(q, k, v, o, metadata: MetaData, scale_on_q: bool = True, M=None,
+                        speculate: bool = True):
     """Non-causal forward; writes o and returns the row log-sum-exp.
 
     M: optional (batch, heads, N_CTX) fp32 buffer for the log-sum-exp; pass it to reuse a
@@ -810,9 +465,7 @@ def run_gluon_attention(
     assert not metadata.causal, "non-causal only"
     assert metadata.max_seqlens_q == metadata.max_seqlens_k, "Q seqlen must equal K seqlen"
     seq_len = metadata.max_seqlens_q
-    assert (
-        seq_len % BLOCK_N == 0 and seq_len >= 3 * BLOCK_N
-    ), "N_CTX must be a multiple of 64 and >= 192"
+    assert seq_len % BLOCK_N == 0 and seq_len >= 3 * BLOCK_N, "N_CTX must be a multiple of 64 and >= 192"
     batch, hq, hk, dim = get_shape_from_layout(q, k, metadata)
     assert dim == 128, "head dim must be 128"
     q_strides, k_strides, v_strides, o_strides = get_strides_from_layout(q, k, v, o, metadata)
@@ -820,22 +473,8 @@ def run_gluon_attention(
         M = torch.empty((batch, hq, seq_len), device=q.device, dtype=torch.float32)
     grid = (hq, triton.cdiv(seq_len, BLOCK_M), batch)
     gluon_attn_fwd[grid](
-        q,
-        k,
-        v,
-        metadata.sm_scale,
-        M,
-        o,
-        *q_strides,
-        *k_strides,
-        *v_strides,
-        *o_strides,
-        HQ=hq,
-        HK=hk,
-        N_CTX=seq_len,
-        IS_CAUSAL=False,
-        BLOCK_DMODEL=dim,
-        SCALE_ON_Q=scale_on_q,
-        SPECULATE=speculate,
+        q, k, v, metadata.sm_scale, M, o, *q_strides, *k_strides, *v_strides, *o_strides,
+        HQ=hq, HK=hk, N_CTX=seq_len, IS_CAUSAL=False, BLOCK_DMODEL=dim,
+        SCALE_ON_Q=scale_on_q, SPECULATE=speculate,
     )
     return M
