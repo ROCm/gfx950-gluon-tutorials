@@ -36,7 +36,13 @@ using a magic number from `group_div_magic` on the host (hipBLASLt's approach).
 `get_pids_blocks` is the mapping for grids with more than 16 rows of tiles: it hands
 out the tiles in blocks of 16x16, so that 256 workgroups that run together cover one
 block, as on a 4096x4096 grid.
+
+`tile_mapping` chooses GROUP_SIZE_M for the grid on the host, and with it the bits that
+`get_half_starts` uses.
 """
+
+import functools
+from collections import Counter
 
 import triton
 from triton.experimental import gluon
@@ -200,23 +206,103 @@ def get_pids_blocks(
     return block_m * TILE_BLOCK + pid_m, block_n * TILE_BLOCK + pid_n
 
 
+def _split_readers(readers, by_tile_options):
+    """Which rule splits the readers of every tile most evenly between the tile's two halves.
+
+    readers: (xcd, tile, other tile) of every workgroup. Returns (unevenness, by_tile, xcd_bit), where
+    0 means that half of each tile's readers start on each half, and 1 that all start on the same one.
+    """
+    total = Counter(tile for _, tile, _ in readers)
+    best = None
+    for by_tile in by_tile_options:
+        for xcd_bit in range(3):
+            second = Counter()
+            for xcd, tile, other in readers:
+                second[tile] += ((xcd >> xcd_bit) ^ (other >> 1 if by_tile else 0)) & 1
+            uneven = sum(abs(2 * second[t] - total[t]) / total[t] for t in total) / len(total)
+            candidate = (round(uneven, 3), by_tile, xcd_bit)
+            best = candidate if best is None else min(best, candidate)
+    return best
+
+
+@functools.lru_cache(maxsize=None)
+def tile_mapping(M, N, BM, BN, NUM_XCDS=8, NUM_CUS=256):
+    """Host side of the tile mapping: GROUP_SIZE_M, and SPLIT_A and SPLIT_B for `get_half_starts`.
+
+    For a grid whose tiles all run at once (at most one per CU, 256), it takes the GROUP_SIZE_M with
+    which the XCDs together fetch the fewest tiles of A and B (v9 README, section 5.6), and then the
+    bits that split the readers of each tile most evenly between its halves (section 6.5). It needs
+    only the number of tiles in M and N. Larger grids keep the values of a 16x16 grid.
+    """
+    num_pid_m, num_pid_n = triton.cdiv(M, BM), triton.cdiv(N, BN)
+    grid_mn = num_pid_m * num_pid_n
+    if grid_mn > NUM_CUS:
+        return 4, (0, False), (1, False)
+
+    # Workgroup i runs on XCD i % 8. `get_pids` gives each XCD consecutive tiles, so the XCD number of
+    # the tiles, in that order, is 0 0 ... 0 1 1 ... 1 and so on.
+    xcds = sorted(pid % NUM_XCDS for pid in range(grid_mn))
+    layouts = []
+    for group_size_m in range(1, num_pid_m + 1):
+        tiles = []
+        for first_m in range(0, num_pid_m, group_size_m):
+            rows = range(first_m, min(first_m + group_size_m, num_pid_m))
+            tiles += [(m, n) for n in range(num_pid_n) for m in rows]
+        fetched_a = {(xcd, m) for xcd, (m, _) in zip(xcds, tiles)}
+        fetched_b = {(xcd, n) for xcd, (_, n) in zip(xcds, tiles)}
+        layouts.append((len(fetched_a) + len(fetched_b), group_size_m, tiles))
+    fewest = min(fetched for fetched, _, _ in layouts)
+
+    best = None
+    # Splitting the workgroups of one XCD too helps on grids that leave CUs idle. When all 256 run, it
+    # was slower (v9 README, section 6.5).
+    by_tile_options = (False,) if grid_mn == NUM_CUS else (False, True)
+    for fetched, group_size_m, tiles in layouts:
+        if fetched > fewest:
+            continue
+        uneven_a, by_n, bit_a = _split_readers(
+            [(xcd, m, n) for xcd, (m, n) in zip(xcds, tiles)], by_tile_options
+        )
+        uneven_b, by_m, bit_b = _split_readers(
+            [(xcd, n, m) for xcd, (m, n) in zip(xcds, tiles)], by_tile_options
+        )
+        rank = (round(uneven_a + uneven_b, 3), by_n + by_m, group_size_m)
+        if best is None or rank < best[0]:
+            best = rank, (group_size_m, (bit_a, by_n), (bit_b, by_m))
+    return best[1]
+
+
 @gluon.jit
-def get_half_starts(pid_m, pid_n, BM: gl.constexpr, BN: gl.constexpr):
+def get_half_starts(
+    pid_m,
+    pid_n,
+    BM: gl.constexpr,
+    BN: gl.constexpr,
+    SPLIT_A: gl.constexpr,
+    SPLIT_B: gl.constexpr,
+):
     """The order in which a workgroup loads the two halves of its A tile and of its B tile.
 
     For kernels that load each tile as two halves (v9 README, section 6). Returns the offsets,
     within the tile, of the half loaded first and of the other one: rows (m_top, m_bot) of A and
     columns (n_left, n_right) of B. m_top is 0 or BM // 2, n_left is 0 or BN // 2.
 
-    - XCDs that share an A tile differ in bit 0 of the XCD number, so they start on different halves
-      of it. Bit 1 splits the XCDs that share a B tile in two.
+    - XCDs that share a tile start on different halves of it. SPLIT_A = (xcd_bit, by_tile) names the
+      bit of the XCD number that tells apart the XCDs that share an A tile, SPLIT_B those that share
+      a B tile. `tile_mapping` chooses them. At M = N = 4096 they are bits 0 and 1.
     - Workgroups of one XCD that share a tile start on the same half of it, so they can still reuse
-      each other's lines in that XCD's L2.
-    - The bits of pid_m and pid_n spread the C stores at the end of the kernel over the memory. All
-      workgroups store the same quadrant at about the same time, and these bits decide which halves
-      of the tiles that is (v9 README, section 6.4).
+      each other's lines in that XCD's L2. With by_tile they also split, by bit 1 of the other tile
+      number: that is for small grids where only one XCD reads a tile (section 6.5).
+    - The bits of pid_m and pid_n change the start from tile to tile. That spreads the C stores at the
+      end of the kernel over the memory (v9 README, section 6.4).
     """
     pid = gl.program_id(axis=0)  # its low 3 bits are the XCD number (8 XCDs)
-    m_top = ((pid ^ (pid_m >> 2)) & 1) * (BM // 2)
-    n_left = (((pid >> 1) ^ (pid_n >> 1)) & 1) * (BN // 2)
+    half_m = (pid >> SPLIT_A[0]) ^ (pid_m >> 2)
+    if SPLIT_A[1]:
+        half_m = half_m ^ (pid_n >> 1)
+    m_top = (half_m & 1) * (BM // 2)
+    half_n = (pid >> SPLIT_B[0]) ^ (pid_n >> 1)
+    if SPLIT_B[1]:
+        half_n = half_n ^ (pid_m >> 1)
+    n_left = (half_n & 1) * (BN // 2)
     return m_top, BM // 2 - m_top, n_left, BN // 2 - n_left

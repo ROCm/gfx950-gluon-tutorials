@@ -26,6 +26,8 @@ output is bit-identical to the previous kernels.
 - **XCDs that share a tile start on different halves of it**: `get_half_starts` in the same file. Only
   the start offsets change. It shortens the launches whose loop waits for memory, and the C stores on
   larger grids. A's half also changes with bit 2 of the tile number, B's with bit 1 ([why](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#64-which-bit-of-the-tile-number)).
+- **Grids of up to 256 tiles choose their own mapping**: `tile_mapping` picks `GROUP_SIZE_M` and the XCD bits of the
+  start halves from the number of tiles in M and N ([why](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)). At 4096x4096 nothing changes.
 - **Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles**: `get_pids_blocks`
   in the same file. The 256 workgroups that run together then share tiles between XCDs as they do on a
   4096x4096 grid. Kernels keep the old order when the grid does not divide into whole blocks.
@@ -85,6 +87,23 @@ shape, because the permuted B columns change which columns one `buffer_load` fet
 | 8-wave a16w16, K=512 (bf16) | +30.6% | +21.2% | +27.6% | +17.6% | +9.8% |
 | 8-wave a8w8, K=512 | +68.0% | +48.9% | +61.6% | +41.1% | +23.9% |
 | 8-wave a4w4 v2, K=1024 | +41.7% | +29.8% | +42.7% | +26.6% | +24.6% |
+
+**Smaller grids** (M×N), change in TFLOPS, five runs each in the same rounds:
+
+| kernel | 2048×2048 | 1024×8192 | 8192×1024 | 2048×4096 | 8192×2048 |
+|---|---|---|---|---|---|
+| a16w16 v9, K=512 (bf16) | +12.9% | +24.0% | +22.3% | +23.2% | +13.8% |
+| a16w16 v9, K=32768 (bf16) | +28.6% | +13.5% | +16.0% | +22.1% | +2.6% |
+| a8w8, K=512 | +26.3% | +38.5% | +38.4% | +39.7% | +29.3% |
+| a8w8, K=65536 | +26.8% | +16.9% | +16.6% | +23.4% | +4.3% |
+| a4w4 v1, K=1024 | +29.2% | +41.0% | +35.5% | +41.8% | +29.0% |
+| a4w4 v1, K=131072 | +20.2% | +9.2% | +10.7% | +17.8% | -0.5% |
+| 8-wave a16w16, K=512 (bf16) | +33.0% | +38.0% | +39.4% | +41.3% | +24.3% |
+| 8-wave a16w16, K=32768 (bf16) | +26.8% | +13.3% | +15.6% | +23.7% | +1.9% |
+| 8-wave a8w8, K=512 | +56.6% | +63.1% | +63.2% | +68.0% | +47.9% |
+| 8-wave a8w8, K=65536 | +28.3% | +18.8% | +15.4% | +25.3% | +2.4% |
+| 8-wave a4w4 v2, K=1024 | +41.4% | +46.5% | +46.7% | +49.1% | +40.1% |
+| 8-wave a4w4 v2, K=131072 | +21.2% | +11.8% | +10.3% | +16.8% | +0.6% |
 
 Without the start halves, a16w16 v9, a8w8 and a4w4 v1 would lose up to 2% of their earlier TFLOPS at
 8192×8192, because the stores of all workgroups would reach only half of the memory channels at a time.

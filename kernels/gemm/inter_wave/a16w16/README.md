@@ -34,6 +34,7 @@ in its **own** double-buffered LDS allocation (`smemA_top/bot`, `smemB_left/righ
 | XCD PID remap | yes (v9-style) | yes |
 | XCDs that share a tile start on different halves | yes ([v9 §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)) | yes |
 | Blocks of 16 × 16 tiles on grids with more than 16 rows of tiles | yes ([v9 §6.2](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)) | yes |
+| Mapping chosen from the number of tiles on grids of up to 256 tiles | yes ([v9 §6.5](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)) | yes |
 
 ## 2. What changes from the 4-wave kernel
 
@@ -180,7 +181,7 @@ patch needed, and it survives a Triton rebuild.
 
 - `matmul_kernel.py` — the kernel; exposes `a16w16_kernel` (the jit kernel),
   `matmul_kernel_only` / `matmul` (launch wrappers), `MIN_K`, `KERNEL_NAME`.
-- `get_pids_magic` / `get_pids_blocks` / `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle) and `get_half_starts`
+- `get_pids_magic` / `get_pids_blocks` / `get_pids` (XCD-aware PID remap + `GROUP_SIZE_M` swizzle), `tile_mapping` and `get_half_starts`
   (start halves) are imported from the shared [`kernels/gemm/utils/common.py`](../../utils/common.py)
   (`bench.py` puts it on the path).
 - `bench.py` — correctness + TFLOPS (graph-replay protocol, `scripts/graph_timer.py`) + `--rocprof` profiler mode.

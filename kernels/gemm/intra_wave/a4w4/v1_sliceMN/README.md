@@ -82,6 +82,8 @@ from the MFMA registers (§4 there). Three things differ from FP16:
 At M = N = 4096 these changes add 33% TFLOPS at K = 1024 and 5% at K = 8192. At
 K = 32768 they make no measurable difference (+0.3%). The start halves matter on larger grids: at M = N = 8192, K = 1024 they alone add 31%.
 The kernel also hands out grids with more than 16 rows of tiles in blocks of 16 × 16 tiles (§6.2 there).
+On smaller grids the host chooses the tile mapping from the number of tiles (§5.6 and §6.5 there), which adds up to
+11% TFLOPS at M = 2048, N = 2048, K = 131072.
 
 ## 2. Pipeline
 

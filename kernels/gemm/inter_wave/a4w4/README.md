@@ -75,7 +75,7 @@ Inputs are packed MXFP4 (uint8) with e8m0 scales; the output is bf16. Clear
 
 ## 4. Files
 
-- `get_pids` (v0, v1), `get_pids_magic`, `get_pids_blocks` and `get_half_starts` (v2) are imported from the shared
+- `get_pids` (v0, v1), `get_pids_magic`, `get_pids_blocks`, `tile_mapping` and `get_half_starts` (v2) are imported from the shared
   [`kernels/gemm/utils/common.py`](../../utils/common.py).
 - `bench.py` — correctness (vs dequantized `torch.mm`) + TFLOPS (graph-replay protocol) + `--rocprof`
   rotating-tensor mode, with the MXFP4 input generation from the 4-wave `a4w4/bench.py`.

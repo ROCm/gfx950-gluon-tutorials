@@ -31,6 +31,7 @@ from common import (
     get_pids_magic,
     group_div_magic,
     tile_block,
+    tile_mapping,
 )
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
@@ -78,6 +79,8 @@ def a8w8_kernel(
     GROUP_SIZE_M: gl.constexpr,  #
     USE_MAGIC: gl.constexpr,
     TILE_BLOCK: gl.constexpr,
+    SPLIT_A: gl.constexpr,
+    SPLIT_B: gl.constexpr,
 ):
     """
     Slice both M and N with loop unrolling (factor 2). Same structure as
@@ -107,7 +110,9 @@ def a8w8_kernel(
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
     # which is the tile's second one for some workgroups (a16w16/v9 README section 6).
-    m_top, m_bot, n_left, n_right = get_half_starts(pid_m, pid_n, BLOCK_M, BLOCK_N)
+    m_top, m_bot, n_left, n_right = get_half_starts(
+        pid_m, pid_n, BLOCK_M, BLOCK_N, SPLIT_A, SPLIT_B
+    )
 
     # Half-M global load layout: drop the [128, 0] register base.
     gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
@@ -493,7 +498,9 @@ def matmul(a, b, schedule_hint="mfma-schedule", c=None):
     GRID_MN = triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N)
     grid = (GRID_MN, 1)
     NUM_XCDS = 8
-    GROUP_SIZE_M = 4
+    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 5.6
+    # and 6.1). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
+    GROUP_SIZE_M, SPLIT_A, SPLIT_B = tile_mapping(M, N, BLOCK_M, BLOCK_N)
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
     # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.
     TILE_BLOCK = tile_block(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
@@ -520,6 +527,8 @@ def matmul(a, b, schedule_hint="mfma-schedule", c=None):
         GROUP_SIZE_M=GROUP_SIZE_M,
         USE_MAGIC=MAGIC is not None,
         TILE_BLOCK=TILE_BLOCK,
+        SPLIT_A=SPLIT_A,
+        SPLIT_B=SPLIT_B,
         num_warps=num_warps,
         schedule_hint=schedule_hint,
     )

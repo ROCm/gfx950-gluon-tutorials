@@ -28,8 +28,8 @@ Two sections deal with each:
 
 - **A shorter prologue** (Section 3): the division in the tile mapping becomes a multiply by a magic number computed on the host.
 - **A shorter epilogue** (Section 4): quadrant-major order, VGPR results for the last K step, stores straight from the MFMA registers, and write-through C stores.
-- **L2 cache locality** (Section 5): XCD-aware PID remapping and workgroup swizzling reduce L2 misses, so the loop waits less for its loads and the memory traffic draws less power.
-- **HBM efficiency** (Section 6): XCDs that share a tile start on different halves of it, so that loads and stores use more of the memory at the same time. Larger grids are handed out in blocks of 16 × 16 tiles, so that XCDs share tiles there too.
+- **L2 cache locality** (Section 5): XCD-aware PID remapping and workgroup swizzling reduce L2 misses, so the loop waits less for its loads and the memory traffic draws less power. On smaller grids the host chooses the swizzling from the number of tiles.
+- **HBM efficiency** (Section 6): XCDs that share a tile start on different halves of it, so that loads and stores use more of the memory at the same time. Larger grids are handed out in blocks of 16 × 16 tiles, so that XCDs share tiles there too. On smaller grids the host chooses which XCDs start on which half.
 
 ## 3. A Shorter Prologue
 
@@ -243,9 +243,23 @@ Counters are collected using:
 # v8 (no XCD remapping)
 python scripts/run_counter_collection.py --kernel a16w16 --versions 8 --configs llir+amdgcnas --K 8192 --dtype fp16 --counters TCC_EA0_RDREQ_DRAM_sum,TCP_TCC_READ_REQ_sum
 
-# v9 with GM=1, 4, 6, 8 — vary GROUP_SIZE_M in v9_beyond_hotloop/matmul_kernel.py's matmul() launcher
+# v9 with GM=1, 4, 6, 8 — set GROUP_SIZE_M after the tile_mapping() call in v9_beyond_hotloop/matmul_kernel.py's matmul() launcher
 python scripts/run_counter_collection.py --kernel a16w16 --versions 9 --configs llir+amdgcnas --K 8192 --dtype fp16 --counters TCC_EA0_RDREQ_DRAM_sum,TCP_TCC_READ_REQ_sum
 ```
+
+### 5.6 Smaller Grids
+
+A grid of up to 256 tiles runs all at once, and GM = 4 is not always the best shape for it: each XCD may get fewer than 32 tiles, or the grid may be long and narrow. `tile_mapping` in [`common.py`](../../../utils/common.py) does the calculation of §5.4 for the grid at hand. It runs on the host, tries every GM, counts the tiles of A and B that the eight XCDs fetch in total, and takes the GM with the fewest. All it needs is the number of tiles in M and N.
+
+| M × N | Tiles per XCD | GM | Tiles fetched, all XCDs | With GM = 4 |
+|---|---|---|---|---|
+| 1024 × 2048 | 4 | 2 | 32 | 40 |
+| 3072 × 2048 | 12 | 3 | 56 | 64 |
+| 6144 × 1024 | 12 | 1 | 56 | 72 |
+| 6144 × 2048 | 24 | 6 | 80 | 96 |
+| 4096 × 4096 | 32 | 4 | 96 | 96 |
+
+When several values fetch equally few tiles, `tile_mapping` takes the one that suits §6.1 best. Grids with more than 256 tiles keep GM = 4, because 256 workgroups run at a time there too.
 
 ## 6. Optimize HBM Efficiency
 
@@ -259,18 +273,22 @@ With the tile mapping of Section 5, at M = N = 4096 two XCDs read each A tile an
 
 ```python
 pid = gl.program_id(axis=0)  # its low 3 bits are the XCD number (8 XCDs)
-m_top = ((pid ^ (pid_m >> 2)) & 1) * (BM // 2)
-n_left = (((pid >> 1) ^ (pid_n >> 1)) & 1) * (BN // 2)
+half_m = (pid >> SPLIT_A[0]) ^ (pid_m >> 2)  # SPLIT_A[0] = 0 at M = N = 4096
+m_top = (half_m & 1) * (BM // 2)
+half_n = (pid >> SPLIT_B[0]) ^ (pid_n >> 1)  # SPLIT_B[0] = 1 at M = N = 4096
+n_left = (half_n & 1) * (BN // 2)
 return m_top, BM // 2 - m_top, n_left, BN // 2 - n_left
 ```
+
+`SPLIT_A` and `SPLIT_B` name the bit of the XCD number that decides. Section 6.5 shows how the host chooses them for smaller grids.
 
 ![A 16 by 16 grid of workgroups with the quadrant each one computes first, and the quadrant order for each of the four starts.](images/half_starts.svg)
 
 *M = N = 4096. Each square is one workgroup, drawn at its tile of C. The blue corner is the quadrant it computes first.*
 
 - **XCDs that share a tile start on different halves.** In a row of the grid, one XCD starts on the top half of the A tile and the other on the bottom half (bit 0 of the XCD number). In a column, two XCDs start on the left half of the B tile and two on the right half (bit 1).
-- **Workgroups of one XCD that share a tile start on the same half**, because the rule depends only on the XCD and on the tile. They can still reuse each other's lines in that XCD's L2.
-- **`pid_m >> 2` and `pid_n >> 1` spread the C stores.** The start also decides which quadrant of C is stored first. With the XCD bits alone, the C stores of the whole GPU reach only half of the memory channels at a time, and v9 lost 7% of its TFLOPS at K = 512 in our tests. So the start also changes with the tile number. Section 6.4 explains why A uses bit 2 of it.
+- **Workgroups of one XCD that share a tile start on the same half**, because at this grid size the rule depends only on the XCD and on the tile. They can still reuse each other's lines in that XCD's L2.
+- **`pid_m >> 2` and `pid_n >> 1` spread the C stores.** The start also decides which quadrant of C is stored first. With the XCD bits alone, the C stores of the whole GPU reach only half of the memory channels at a time, and v9 lost 7% of its TFLOPS at K = 512 in our tests. So the start also changes with the tile number. Section 6.4 explains why A uses bit 2 of it, and shows that `pid_n` can also speed up the loads.
 
 In the kernel, only the start offsets change: `a_top`, `b_left` and the names built from them now mean "the half loaded first", and each quadrant of C is stored where its halves belong. Every element of C still sums the same products in the same order, so the output is bit-identical. The hot loop is instruction-for-instruction the same, and the rule adds 10 instructions before the first global load.
 
@@ -334,9 +352,43 @@ Which bit does that depends on how long a row of C is. We timed v9 with bits 0, 
 - **Bit 0 is slow when a row of C is 8 KiB.** There, one bank row holds lines of C from two A tiles that lie on top of each other. With bit 0 these two tiles start on opposite halves, so their lines are stored at different times, and the bank opens the row twice as often.
 - **Bit 0 at 32 KiB and bit 1 at 16 KiB use only half of the banks at a time.** Every channel still gets work, but half of its banks get none, and the others have twice as many rows to open.
 - **Bit 2 has neither problem.** It is not the fastest at every size: at 4096 × 8192, bits 0 and 1 are 4–5% faster, and we don't know why. But it is never far behind, and one fixed bit keeps the kernel simple.
-- **Above M = 4096, bit 2 needs the blocks of Section 6.2.** At M = 4096 the usual mapping already runs 16 rows × 16 columns together. At M = N = 8192 without the blocks, bit 2 of `pid_m` is always equal to bit 0 of the XCD number. The two cancel, and all workgroups start on the top half of A. So the table of Section 6.2 compares with the kernel without blocks and with bit 1. On grids that do not divide into blocks, the better bit depends on the grid: at K = 512, bit 2 is 4% slower than bit 1 at 5120 × 8192, but 2% faster at 8192 × 2048.
+- **Above M = 4096, bit 2 needs the blocks of Section 6.2.** At M = 4096 the usual mapping already runs 16 rows × 16 columns together. At M = N = 8192 without the blocks, bit 2 of `pid_m` is always equal to bit 0 of the XCD number. The two cancel, and all workgroups start on the top half of A. So the table of Section 6.2 compares with the kernel without blocks and with bit 1. On grids that do not divide into blocks, the better bit depends on the grid: at K = 512, bit 2 is 4% slower than bit 1 at 5120 × 8192.
+- **On smaller grids** (Section 6.5) the bit makes little difference in v9: at K = 512, bits 0 and 1 are within 1.3% of bit 2 on the nine grids we timed. In a8w8 and a4w4 it matters more, and no bit is always best: bit 0 is 7% faster than bit 2 at 8192 × 2048, but 3–6% slower at 2048 × 8192.
 
 This matters only at small K. From K = 8192 on we measured no difference between the three bits. For `pid_n` the choice of the bit hardly changes anything.
+
+`pid_n` has to be in the rule, though. When a row of A, and a column of B, is exactly 64 KiB long, it also speeds up the loads. Change in TFLOPS from adding it to the XCD bits at K = 32768 (bf16, four to eight runs):
+
+| 2048 × 2048 | 1024 × 4096 | 2048 × 4096 | 4096 × 2048 | 8192 × 1024 | 1024 × 8192 | 4096 × 4096 |
+|---|---|---|---|---|---|---|
+| +7.4% | +6.6% | +8.6% | +5.9% | +1.9% | −1.4% | +1.7% |
+
+- **Any bit of `pid_n` works.** Bits 0, 1 and 2 are about equally fast on the first four grids. Adding a bit of `pid_m` instead changes at most 2%.
+- **It is an HBM effect.** The L2s fetch the same number of lines with and without it, so the HBM serves the same traffic faster. With 256 more bytes per row, the gain drops to 1% or less. In the 8-wave kernel it also disappears when A or B is already in the memory-side cache.
+- **The gain depends on where the buffers lie.** At 2048 × 2048 it was 4% in some processes and 11% in others. We don't know why `pid_n` helps and `pid_m` does not.
+
+### 6.5 Smaller Grids: Which XCDs Share a Tile
+
+At M = N = 4096, bit 0 of the XCD number tells apart the two XCDs that share an A tile, and bit 1 divides the four that share a B tile into two pairs. On a smaller grid other XCDs share a tile, and these bits can be the same for all of them. Then all readers of the tile start on the same half again. At M = 1024, N = 8192 only one XCD reads each B tile:
+
+![The first four XCDs of a grid of 4 by 32 tiles. With the values of a 4096 by 4096 grid all four readers of a B tile load the same half first. With tile_mapping two of them start on the left half and two on the right half.](images/small_grid.svg)
+
+*M = 1024, N = 8192. Each square is one workgroup, drawn at its tile of C.*
+
+`tile_mapping` therefore chooses the split together with GM (§5.6). For A and for B it tries the three bits of the XCD number and takes the one that divides the readers of each tile most evenly between its two halves. With fewer than 256 tiles it also tries each bit combined with bit 1 of the other tile number, as in the lower half of the figure. That divides workgroups of the same XCD too. With 256 tiles it does not try this: at 1024 × 16384, dividing the workgroups of an XCD made v9 up to 3% slower, because the XCD's L2 could not keep the lines until the other workgroups needed them.
+
+Change in TFLOPS against v9 with the values of a 4096 × 4096 grid (GM = 4, bits 0 and 1) on every grid (bf16, median of five runs):
+
+| M × N | K = 512 | K = 8192 | K = 32768 | K = 65536 |
+|---|---|---|---|---|
+| 2048 × 2048 | −0.9% | +4.2% | +14.5% | +21.1% |
+| 1024 × 8192 | +5.5% | +4.5% | +2.8% | +9.6% |
+| 8192 × 1024 | +2.9% | +3.5% | +10.8% | +21.1% |
+| 2048 × 4096 | +0.1% | +3.7% | +7.9% | +20.5% |
+| 8192 × 2048 | −0.6% | +1.6% | +0.4% | +5.5% |
+
+- **Large K gains most**, up to 21%. The loop waits for memory there, as in Section 6.3.
+- **At K = 512 the loads matter little.** 1024 × 8192 gains 6% and 8192 × 1024 3%. The other three grids change by less than 1%.
 
 ## 7. Performance
 
@@ -359,8 +411,8 @@ This version optimizes what happens outside the hot loop:
 
 - **A shorter prologue** (§3): a magic number computed on the host replaces the division in the tile mapping.
 - **A shorter epilogue** (§4): quadrant-major order, VGPR results for the last K step, B columns permuted so that C is stored straight from the MFMA registers, and write-through C stores. The epilogue has no AGPR copies, no LDS round trip and no end-of-kernel write-back.
-- **L2 cache locality** (§5): XCD-aware PID remapping and workgroup swizzling (`GROUP_SIZE_M`) cut the L2 misses by a third at M = N = 4096. The math model in §5.4 makes the choice of GM predictable: minimize GM + ⌈P/GM⌉, where P is the number of workgroups per XCD.
-- **HBM efficiency** (§6): XCDs that share an A or B tile load its two halves in opposite order. This adds 20% TFLOPS at K = 32768 in fp16. On grids with more than 16 rows of tiles, blocks of 16 × 16 tiles keep two XCDs on each A tile. They add 8% at M = N = 8192, K = 65536 in bf16.
+- **L2 cache locality** (§5): XCD-aware PID remapping and workgroup swizzling (`GROUP_SIZE_M`) cut the L2 misses by a third at M = N = 4096. The math model in §5.4 makes the choice of GM predictable: minimize GM + ⌈P/GM⌉, where P is the number of workgroups per XCD. On smaller grids `tile_mapping` applies it to the grid at hand (§5.6).
+- **HBM efficiency** (§6): XCDs that share an A or B tile load its two halves in opposite order. This adds 20% TFLOPS at K = 32768 in fp16. On grids with more than 16 rows of tiles, blocks of 16 × 16 tiles keep two XCDs on each A tile. They add 8% at M = N = 8192, K = 65536 in bf16. On smaller grids `tile_mapping` chooses which XCDs start on which half, which adds up to 21% (§6.5).
 
 The hot loop is unchanged from v8, which already covers M+N slicing, async-copy pipelining and quadrant-level store interleaving. At M = N = 4096 in bf16, v9 is 22% faster than v8 at K = 512, 5% at K = 8192 and 17% at K = 16384. On an 8192 × 8192 grid, where v8 already has good L2 locality, the gain is 1–10% up to K = 32768 and 9% at K = 65536.
 

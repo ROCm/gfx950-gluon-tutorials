@@ -34,7 +34,8 @@ dot_a_layout = gl.DotOperandLayout(..., k_width=16)                            #
 
 **The epilogue and the tile mapping are new too.** v2 uses the division-free tile mapping, the start
 halves and the quadrant-major epilogue of [`a16w16/v9`](../../../intra_wave/a16w16/v9_beyond_hotloop/README.md)
-(§3, §6 and §4 there), which v0 and v1 do not have. Three things are specific to this kernel:
+(§3, §6 and §4 there), which v0 and v1 do not have. On grids of up to 256 tiles the host chooses the
+mapping from the number of tiles (§5.6 and §6.5 there). Three things are specific to this kernel:
 
 - The accumulator holds other column bits in registers, so the B columns (and the B scale rows) are
   permuted by swapping bits n4 and n8.
