@@ -25,9 +25,9 @@ output is bit-identical to the previous kernels.
   [`common.py`](kernels/gemm/utils/common.py), with `get_pids` as the fallback.
 - **XCDs that share a tile start on different halves of it**: `get_half_starts` in the same file. Only
   the start offsets change. It shortens the launches whose loop waits for memory, and the C stores on
-  larger grids. A's half also changes with bit 2 of the tile number, B's with bit 1 ([why](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#64-which-bit-of-the-tile-number)).
+  larger grids. A's half also changes with bit 2 of the tile number, B's with bit 1 ([why](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#64-which-bit-of-the-tile-number)).
 - **Grids of up to 256 tiles choose their own mapping**: `tile_mapping` picks `GROUP_SIZE_M` and the XCD bits of the
-  start halves from the number of tiles in M and N ([why](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)). At 4096x4096 nothing changes.
+  start halves from the number of tiles in M and N ([why](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)). At 4096x4096 nothing changes.
 - **Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles**: `get_pids_blocks`
   in the same file. The 256 workgroups that run together then share tiles between XCDs as they do on a
   4096x4096 grid. Kernels keep the old order when the grid does not divide into whole blocks.
@@ -36,7 +36,7 @@ output is bit-identical to the previous kernels.
 - **amdgcnas** keeps the operand separators it parsed. It used to re-join operands with commas, and
   the assembler rejects `sc0, sc1`. Existing kernels assemble to the same bytes.
 
-The design is in [v9 §3, §4 and §6](kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/README.md#3-a-shorter-prologue).
+The design is in [v9 §3, §4 and §6](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#3-a-shorter-prologue).
 
 **Numbers.** One MI355X at its 1400 W power cap and default settings, Triton `gfx950-tutorial-v3.1`,
 M = N = 4096, with the method of the entry below. Both versions ran in the same rounds; medians of

@@ -71,7 +71,7 @@ VERSION_MAP = {
     6: "v6_loop_unroll",
     7: "v7_sliceN",
     8: "v8_sliceMN",
-    9: "v9_beyond_hotloop",
+    10: "v10_beyond_hotloop",
 }
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
@@ -141,9 +141,9 @@ def parse_args():
     parser.add_argument(
         "--version",
         type=int,
-        default=9,
-        choices=range(0, 10),
-        help="Kernel version to benchmark (default: 9, the final version)",
+        default=10,
+        choices=[*range(0, 9), 10],
+        help="Kernel version to benchmark (default: 10, the final version)",
     )
     parser.add_argument(
         "--rocprof",

@@ -21,11 +21,11 @@ firmware.
 
 ```bash
 cd kernels/gemm/intra_wave/a16w16
-TRITON_AMDGCNAS_PLUGIN=1 python bench.py --version 9 --K 8192 --dtype fp16   # 0.25 s warm-up + 1 s window
+TRITON_AMDGCNAS_PLUGIN=1 python bench.py --version 10 --K 8192 --dtype fp16   # 0.25 s warm-up + 1 s window
 ```
 
 ```
-[v9_beyond_hotloop 4096x4096x8192 fp16] 179.77 us/dispatch, 1529.1 TFLOPS (89.5% of peak at the measured clock)
+[v10_beyond_hotloop 4096x4096x8192 fp16] 179.77 us/dispatch, 1529.1 TFLOPS (89.5% of peak at the measured clock)
     clock 1630 MHz (XCDs 1595-1659), 1400 W, busy 100%, power-limited 100% of the window
     segments 178.39-180.49 us, drift -0.13%; 60 replays x 96 dispatches in 1.04 s after 0.25 s warm-up
     8 sets x 160 MiB (randn); GPU 0000:xx:00.0 s/n ...
@@ -159,7 +159,7 @@ clock and power the firmware published every millisecond (§3):
 
 ```bash
 TRITON_AMDGCNAS_PLUGIN=1 python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 \
-    --name a16w16_v9 -- python bench.py --version 9 --K 8192 --dtype fp16
+    --name a16w16_v10 -- python bench.py --version 10 --K 8192 --dtype fp16
 python scripts/run_timeline.py plot timeline/*.csv -o timeline/all.png   # several runs, one plot
 ```
 

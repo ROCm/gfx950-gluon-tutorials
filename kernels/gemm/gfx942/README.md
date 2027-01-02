@@ -5,7 +5,7 @@ this repository's gfx950 kernels:
 
 | | kernel | ported from |
 |---|---|---|
-| [`intra_wave/`](intra_wave/) | 4 warps/CTA, 1 wave/SIMD, compiler-interleaved | [`../intra_wave/a16w16/v9_beyond_hotloop`](../intra_wave/a16w16/v9_beyond_hotloop/) |
+| [`intra_wave/`](intra_wave/) | 4 warps/CTA, 1 wave/SIMD, compiler-interleaved | [`../intra_wave/a16w16/v10_beyond_hotloop`](../intra_wave/a16w16/v10_beyond_hotloop/) |
 | [`inter_wave/`](inter_wave/) | 8 warps/CTA, 2 waves/SIMD, `warp_pipeline_stage` | [`../inter_wave/a16w16`](../inter_wave/a16w16/) |
 
 > [!NOTE]

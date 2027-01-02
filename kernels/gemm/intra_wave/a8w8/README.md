@@ -26,7 +26,7 @@ a8w8/
 
 ## 2. Key Differences from FP16
 
-The BF8 kernel uses the same optimization techniques as the final a16w16 design — `a16w16/v8_sliceMN`'s M+N slicing, plus `a16w16/v9_beyond_hotloop`'s XCD-aware PID remapping, division-free tile mapping and epilogue — with parameters adjusted to match BF8 MFMA instruction characteristics.
+The BF8 kernel uses the same optimization techniques as the final a16w16 design — `a16w16/v8_sliceMN`'s M+N slicing, plus `a16w16/v10_beyond_hotloop`'s XCD-aware PID remapping, division-free tile mapping and epilogue — with parameters adjusted to match BF8 MFMA instruction characteristics.
 
 | Aspect | FP16 (a16w16) | BF8 (a8w8) |
 |--------|---------------|------------|
@@ -119,18 +119,18 @@ python3 layout_plot/plot_layout.py --output lds_padding_1024-32_kWidth16 --force
 This kernel incorporates all optimizations from the a16w16 tutorial series:
 
 - **XCD-aware PID remapping** — Groups adjacent tiles on the same XCD for L2 cache reuse
-- **Workgroup swizzling** — Uses `GROUP_SIZE_M` to improve L2 cache hit rate: 4 at M = N = 4096, chosen by the host on smaller grids ([v9 §5.6](../a16w16/v9_beyond_hotloop/README.md#56-smaller-grids))
+- **Workgroup swizzling** — Uses `GROUP_SIZE_M` to improve L2 cache hit rate: 4 at M = N = 4096, chosen by the host on smaller grids ([v9 §5.6](../a16w16/v10_beyond_hotloop/README.md#56-smaller-grids))
 - **M+N slicing** — Separate `smemA_top` / `smemA_bot` / `smemB_left` / `smemB_right` buffers split A along M and B along N, reducing peak register pressure to ~384 registers and giving four 128×128 accumulator quadrants
 - **Loop unrolling by 2** — Eliminates per-iteration buffer index computation; uses pre-computed `_next` offsets so `a_base`/`b_base` advance by 2×BLOCK_K once per unrolled iteration
 - **3-stage pipeline** — Overlaps global loads (`buffer_load_to_lds`), LDS loads (`ds_read`), and MFMA compute
 - **Division-free tile mapping** — A magic number computed on the host replaces the runtime division in the PID mapping
-- **Start halves** — XCDs that share an A or B tile load its two halves in opposite order ([v9 §6](../a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)). At M = N = 4096 this alone adds 3.0% TFLOPS at K = 512 and 4.4% at K = 32768; at M = N = 8192, K = 512 it adds 28%
-- **Tiles in blocks of 16 × 16** — Grids with more than 16 rows of tiles are handed out block by block, so that two XCDs share each A tile there too ([v9 §6.2](../a16w16/v9_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)). This matters when a row is exactly 128 KiB long: at M = N = 8192, K = 131072 it adds 8%
-- **Split chosen from the grid** — On grids of up to 256 tiles the host chooses which XCDs start on which half ([v9 §6.5](../a16w16/v9_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)). Against the values of a 4096 × 4096 grid, this adds up to 15% TFLOPS at M = 2048, N = 2048, K = 65536. The worst case we measured is M = 8192, N = 2048, K = 512, which loses 3.6%
+- **Start halves** — XCDs that share an A or B tile load its two halves in opposite order ([v9 §6](../a16w16/v10_beyond_hotloop/README.md#6-optimize-hbm-efficiency)). At M = N = 4096 this alone adds 3.0% TFLOPS at K = 512 and 4.4% at K = 32768; at M = N = 8192, K = 512 it adds 28%
+- **Tiles in blocks of 16 × 16** — Grids with more than 16 rows of tiles are handed out block by block, so that two XCDs share each A tile there too ([v9 §6.2](../a16w16/v10_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)). This matters when a row is exactly 128 KiB long: at M = N = 8192, K = 131072 it adds 8%
+- **Split chosen from the grid** — On grids of up to 256 tiles the host chooses which XCDs start on which half ([v9 §6.5](../a16w16/v10_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)). Against the values of a 4096 × 4096 grid, this adds up to 15% TFLOPS at M = 2048, N = 2048, K = 65536. The worst case we measured is M = 8192, N = 2048, K = 512, which loses 3.6%
 - **Quadrant-major epilogue** — Each quadrant runs its last two K steps and is stored before the next one starts, so the stores overlap the remaining MFMAs. The last MFMAs write VGPRs, and permuted B columns let each lane store C straight from the MFMA registers, write-through
 
 For detailed explanations of these techniques, refer to the corresponding versions in `a16w16/`:
-- XCD remapping, workgroup swizzling, tile mapping, start halves and epilogue: [v9_beyond_hotloop](../a16w16/v9_beyond_hotloop/README.md)
+- XCD remapping, workgroup swizzling, tile mapping, start halves and epilogue: [v10_beyond_hotloop](../a16w16/v10_beyond_hotloop/README.md)
 - M+N slicing: [v8_sliceMN](../a16w16/v8_sliceMN/README.md)
 - Loop unrolling: [v6_loop_unroll](../a16w16/v6_loop_unroll/README.md)
 - Local prefetch: [v5_local_prefetch](../a16w16/v5_local_prefetch/README.md)

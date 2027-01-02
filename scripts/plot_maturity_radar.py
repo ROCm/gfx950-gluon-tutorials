@@ -77,7 +77,7 @@ SCORES = {
     "intra_wave/a16w16/v6_loop_unroll": [4, 3, 5, 5, 4, 1],  # unroll: tighter codegen
     "intra_wave/a16w16/v7_sliceN": [5, 4, 5, 5, 5, 1],  # N-slice: codegen/scheduling optimal
     "intra_wave/a16w16/v8_sliceMN": [5, 5, 5, 5, 5, 1],  # M+N slice: loop optimal
-    "intra_wave/a16w16/v9_beyond_hotloop": [5, 5, 5, 5, 5, 5],  # XCD-aware PID remap: L2 locality
+    "intra_wave/a16w16/v10_beyond_hotloop": [5, 5, 5, 5, 5, 5],  # XCD-aware PID remap: L2 locality
     # intra_wave a8w8 / a4w4 — the mature 4-wave design at BF8 / MXFP4
     "intra_wave/a8w8": [5, 5, 5, 5, 5, 5],  # a16w16 v8+v9 design at BF8 (~97% MFMA)
     "intra_wave/a4w4/v0_sliceN": [4, 5, 3, 4.5, 4, 5],  # +scale pipeline via LDS round-trip

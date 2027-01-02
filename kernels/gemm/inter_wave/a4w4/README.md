@@ -22,7 +22,7 @@ kernel versions, and the measured performance.
 > denser MFMA stream draws more power, so at the 1400 W cap the GPU runs it at a lower clock (1392 vs
 > 1704 MHz in the window at K=32768), which takes most of the margin back. Only v2 has the start
 > halves and the shorter epilogue of
-> [`a16w16/v9` §4 and §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#4-a-shorter-epilogue); the
+> [`a16w16/v9` §4 and §6](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#4-a-shorter-epilogue); the
 > epilogue matters most at small K. `bench.py` defaults to v2 (`--version 2`).
 
 **v2** ([`v2_mfma32x32x64`](v2_mfma32x32x64/README.md)) widens the MFMA **16×16×128 → 32×32×64**

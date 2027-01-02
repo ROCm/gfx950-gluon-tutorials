@@ -278,4 +278,4 @@ The trace below shows tightly packed MFMA instructions with minimal gaps between
 
 ## 5. What Comes Next
 
-With ~93% MFMA efficiency, little is left inside the hot loop of this design. In [`v8_sliceMN`](../v8_sliceMN/README.md), we push slicing further by also splitting A along M — reducing peak register pressure and spreading the buffer loads more evenly through the loop. Then [`v9_beyond_hotloop`](../v9_beyond_hotloop/README.md) shifts focus outside the loop, to L2 cache locality via XCD-aware PID remapping.
+With ~93% MFMA efficiency, little is left inside the hot loop of this design. In [`v8_sliceMN`](../v8_sliceMN/README.md), we push slicing further by also splitting A along M — reducing peak register pressure and spreading the buffer loads more evenly through the loop. Then [`v10_beyond_hotloop`](../v10_beyond_hotloop/README.md) shifts focus outside the loop, to L2 cache locality via XCD-aware PID remapping.

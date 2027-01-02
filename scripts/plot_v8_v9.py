@@ -24,7 +24,7 @@
 ##############################################################################
 
 """
-Regenerate kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/images/v8_v9_tflops.svg: TFLOPS of
+Regenerate kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/images/v8_v9_tflops.svg: TFLOPS of
 a16w16 v8 and v9 against K, on two grids.
 
 The numbers are for bf16 with llir+amdgcnas on one MI355X at its 1400 W power cap, Triton
@@ -85,7 +85,7 @@ fig.tight_layout()
 
 out = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
-    "../kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/images/v8_v9_tflops.svg",
+    "../kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/images/v8_v9_tflops.svg",
 )
 fig.savefig(out, facecolor="white", metadata={"Date": None})
 print(f"wrote {os.path.normpath(out)}")

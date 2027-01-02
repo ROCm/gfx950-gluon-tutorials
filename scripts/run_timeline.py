@@ -32,7 +32,7 @@ transient and the settled level (docs/benchmarking.md section 4) show as they ha
 
     # One kernel: --cwd is the bench.py's directory; everything after -- is its command line.
     python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 --name a16w16_v9 \\
-        -- python bench.py --version 9 --K 8192 --dtype fp16
+        -- python bench.py --version 10 --K 8192 --dtype fp16
 
     # Several runs on one plot: each dispatch's time over its run's last 0.5 s median, or
     # --absolute for microseconds.

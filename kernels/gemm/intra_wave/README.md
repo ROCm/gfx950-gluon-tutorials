@@ -123,7 +123,7 @@ python bench.py --K 16384
 python bench.py --version 1 --K 32768
 
 # stock LLVM scheduling (the `base` config), any of the three
-python bench.py --version 9 --K 8192 --dtype fp16 --schedule-hint ""
+python bench.py --version 10 --K 8192 --dtype fp16 --schedule-hint ""
 ```
 
 `bench.py` times the kernel by the tutorial's timing rules ([`docs/benchmarking.md`](../../../docs/benchmarking.md)):

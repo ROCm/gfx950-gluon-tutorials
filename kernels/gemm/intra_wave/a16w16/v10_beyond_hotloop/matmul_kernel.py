@@ -55,7 +55,7 @@ def _unpermute_n(x, layout: gl.constexpr):
 
 
 @gluon.jit
-def v9_beyond_hotloop(
+def v10_beyond_hotloop(
     a_ptr,
     b_ptr,
     c_ptr,
@@ -471,7 +471,7 @@ def matmul(a, b, c=None, schedule_hint="mfma-schedule"):
     # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.
     TILE_BLOCK = tile_block(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
     MAGIC = group_div_magic(M, N, BLOCK_M, BLOCK_N, TILE_BLOCK or GROUP_SIZE_M)
-    v9_beyond_hotloop[grid](
+    v10_beyond_hotloop[grid](
         a,
         b,
         c,  #

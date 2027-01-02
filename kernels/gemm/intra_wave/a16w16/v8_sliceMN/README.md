@@ -256,8 +256,8 @@ python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+a
 python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+amdgcnas --K 16384 --dtype fp16
 ```
 
-At K=8192 both kernels reach 93–94% MFMA efficiency. At K=16384 both lose efficiency in the measurement window, v7 falling to 78.4% and v8 to 85.1%, and both slow down. v8 holds more of its efficiency but is not faster: its median is 1369 TFLOPS against v7's 1398, and its three runs spread from 1363 to 1432. (At this shape the two columns need not line up: TFLOPS is a mean over the 1 s window, MFMA efficiency one traced dispatch.) Spreading the loads over the loop does not, on its own, hold the throughput at large K under sustained load. What recovers it is L2 locality: [`v9_beyond_hotloop`](../v9_beyond_hotloop/README.md) runs K=16384 at 1547 TFLOPS and 94.2%.
+At K=8192 both kernels reach 93–94% MFMA efficiency. At K=16384 both lose efficiency in the measurement window, v7 falling to 78.4% and v8 to 85.1%, and both slow down. v8 holds more of its efficiency but is not faster: its median is 1369 TFLOPS against v7's 1398, and its three runs spread from 1363 to 1432. (At this shape the two columns need not line up: TFLOPS is a mean over the 1 s window, MFMA efficiency one traced dispatch.) Spreading the loads over the loop does not, on its own, hold the throughput at large K under sustained load. What recovers it is L2 locality: [`v10_beyond_hotloop`](../v10_beyond_hotloop/README.md) runs K=16384 at 1547 TFLOPS and 94.2%.
 
 ## 6. What Comes Next
 
-In `v9_beyond_hotloop`, we shift focus to optimizations outside the loop — L2 cache locality via XCD-aware PID remapping and `GROUP_SIZE_M` workgroup swizzling.
+In `v10_beyond_hotloop`, we shift focus to optimizations outside the loop — L2 cache locality via XCD-aware PID remapping and `GROUP_SIZE_M` workgroup swizzling.

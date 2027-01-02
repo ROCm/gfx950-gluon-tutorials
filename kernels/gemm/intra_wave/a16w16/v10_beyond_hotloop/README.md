@@ -1,18 +1,18 @@
-# v9_beyond_hotloop — Optimizations Beyond the Hot Loop
+# v10_beyond_hotloop — Optimizations Beyond the Hot Loop
 
 <p align="center">
   <img src="../v8_sliceMN/images/maturity_radar.png" alt="v8_sliceMN optimization maturity (previous)" width="300">
   &nbsp;&nbsp;
-  <img src="images/maturity_radar.png" alt="v9_beyond_hotloop optimization maturity (current)" width="300">
+  <img src="images/maturity_radar.png" alt="v10_beyond_hotloop optimization maturity (current)" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (`v8_sliceMN`), right = this version (`v9_beyond_hotloop`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
+**Optimization maturity (rough).** Left = previous (`v8_sliceMN`), right = this version (`v10_beyond_hotloop`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
 
 
 ## 1. Directory Structure
 
 ```
-v9_beyond_hotloop/
+v10_beyond_hotloop/
 ├── matmul_kernel.py    # The kernel implementation
 └── README.md           # This file
 ```
@@ -243,8 +243,8 @@ Counters are collected using:
 # v8 (no XCD remapping)
 python scripts/run_counter_collection.py --kernel a16w16 --versions 8 --configs llir+amdgcnas --K 8192 --dtype fp16 --counters TCC_EA0_RDREQ_DRAM_sum,TCP_TCC_READ_REQ_sum
 
-# v9 with GM=1, 4, 6, 8 — set GROUP_SIZE_M after the tile_mapping() call in v9_beyond_hotloop/matmul_kernel.py's matmul() launcher
-python scripts/run_counter_collection.py --kernel a16w16 --versions 9 --configs llir+amdgcnas --K 8192 --dtype fp16 --counters TCC_EA0_RDREQ_DRAM_sum,TCP_TCC_READ_REQ_sum
+# v9 with GM=1, 4, 6, 8 — set GROUP_SIZE_M after the tile_mapping() call in v10_beyond_hotloop/matmul_kernel.py's matmul() launcher
+python scripts/run_counter_collection.py --kernel a16w16 --versions 10 --configs llir+amdgcnas --K 8192 --dtype fp16 --counters TCC_EA0_RDREQ_DRAM_sum,TCP_TCC_READ_REQ_sum
 ```
 
 ### 5.6 Smaller Grids

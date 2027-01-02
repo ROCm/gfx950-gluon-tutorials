@@ -15,7 +15,7 @@ AGPRs**.
 ## 1. Design
 
 The kernel borrows the hot-loop
-structure from the 4-wave [`a16w16/v9`](../../intra_wave/a16w16/v9_beyond_hotloop/README.md)
+structure from the 4-wave [`a16w16/v9`](../../intra_wave/a16w16/v10_beyond_hotloop/README.md)
 and runs it with 8-wave `warp_pipeline_stage` wave-level scheduling. The
 256×256 tile is split into a **2×2 grid of [128×128] quadrants**, each operand half-tile
 in its **own** double-buffered LDS allocation (`smemA_top/bot`, `smemB_left/right`).
@@ -32,9 +32,9 @@ in its **own** double-buffered LDS allocation (`smemA_top/bot`, `smemB_left/righ
 | `local_load` | non-relaxed (separate allocs) | non-relaxed (separate allocs) |
 | Hot-loop scheduling | `warp_pipeline_stage` | MFMA scheduler + amdgcnas |
 | XCD PID remap | yes (v9-style) | yes |
-| XCDs that share a tile start on different halves | yes ([v9 §6](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#6-optimize-hbm-efficiency)) | yes |
-| Blocks of 16 × 16 tiles on grids with more than 16 rows of tiles | yes ([v9 §6.2](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)) | yes |
-| Mapping chosen from the number of tiles on grids of up to 256 tiles | yes ([v9 §6.5](../../intra_wave/a16w16/v9_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)) | yes |
+| XCDs that share a tile start on different halves | yes ([v9 §6](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#6-optimize-hbm-efficiency)) | yes |
+| Blocks of 16 × 16 tiles on grids with more than 16 rows of tiles | yes ([v9 §6.2](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)) | yes |
+| Mapping chosen from the number of tiles on grids of up to 256 tiles | yes ([v9 §6.5](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)) | yes |
 
 ## 2. What changes from the 4-wave kernel
 
@@ -119,7 +119,7 @@ sets, a 0.25 s warm-up then a 1 s window ([`docs/benchmarking.md`](../../../../d
 the median of three runs at the 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch
 in the middle of the window, the median of three to six
 traces. TFLOPS are medians of five runs, or of 11 for the 4-wave kernel at K=16384 and 32768. This kernel (`scripts/collect_perf.py`) vs the 4-wave
-[`intra_wave/v9`](../../intra_wave/a16w16/v9_beyond_hotloop/README.md) reference
+[`intra_wave/v9`](../../intra_wave/a16w16/v10_beyond_hotloop/README.md) reference
 (`scripts/run_perf_table.py --configs llir+amdgcnas`):
 
 | K | this kernel TFLOPS | this kernel MFMA eff | `intra_wave/v9` TFLOPS | `intra_wave/v9` MFMA eff |

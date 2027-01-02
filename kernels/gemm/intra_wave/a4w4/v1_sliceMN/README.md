@@ -65,7 +65,7 @@ K (less per-quadrant register pressure).
 ### 1.3 The epilogue and tile mapping of a16w16 v9
 
 The kernel also takes the changes of
-[a16w16/v9_beyond_hotloop](../../a16w16/v9_beyond_hotloop/README.md) outside the loop: the
+[a16w16/v10_beyond_hotloop](../../a16w16/v10_beyond_hotloop/README.md) outside the loop: the
 division-free tile mapping (§3 there), the start halves (§6 there: XCDs that share a tile load its
 two halves in opposite order), and the quadrant-major epilogue that stores C write-through, straight
 from the MFMA registers (§4 there). Three things differ from FP16:

@@ -24,7 +24,7 @@ a16w16/
 ├── v6_loop_unroll/       # Loop unrolling to eliminate copy overhead
 ├── v7_sliceN/            # N-slicing for register pressure reduction
 ├── v8_sliceMN/           # M+N slicing, buffer load throughput analysis
-└── v9_beyond_hotloop/    # Outside the loop: L2 locality, prologue, epilogue, start halves
+└── v10_beyond_hotloop/    # Outside the loop: L2 locality, prologue, epilogue, start halves
 ```
 
 ## 2. How to Run
@@ -32,7 +32,7 @@ a16w16/
 From the `a16w16` directory:
 
 ```bash
-python bench.py --version 9 --K 8192 --dtype fp16
+python bench.py --version 10 --K 8192 --dtype fp16
 ```
 
 This runs correctness checks against `torch.matmul` and reports TFLOPS measured with the tutorial's timing protocol ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)). Use `--version` to select a kernel version (0–9).

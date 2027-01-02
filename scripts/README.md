@@ -95,7 +95,7 @@ dispatches from the trace by the run's start and end on the trace's clock (`CLOC
 ```bash
 # one kernel: --cwd is the bench.py's directory, everything after -- is its command line
 python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 --name a16w16_v9 \
-    -- python bench.py --version 9 --K 8192 --dtype fp16
+    -- python bench.py --version 10 --K 8192 --dtype fp16
 # a config that needs an environment variable: set it for the whole command
 TRITON_AMDGCNAS_PLUGIN=1 python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a8w8 \
     --name a8w8_amdgcnas -- python bench.py --K 16384
@@ -157,7 +157,7 @@ axis), one bar per version. The numbers are a table inside the script; edit it w
 
 ## plot_v8_v9.py
 
-Regenerates `kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/images/v8_v9_tflops.svg` — TFLOPS of
+Regenerates `kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/images/v8_v9_tflops.svg` — TFLOPS of
 a16w16 v8 and v9 against K, for M = N = 4096 and 8192 in bf16. The numbers are tables inside the
 script; edit them when they change.
 
@@ -242,7 +242,7 @@ python scripts/run_perf_table.py --kernel a16w16 --versions 5 6 7 8 --configs ba
 python scripts/run_perf_table.py --kernel a8w8 --configs llir+amdgcnas --K 8192
 
 # with a kernel-trace cross-check of every row:
-python scripts/run_perf_table.py --kernel a16w16 --versions 9 --configs llir+amdgcnas --K 8192 --dtype bf16 --rocprof
+python scripts/run_perf_table.py --kernel a16w16 --versions 10 --configs llir+amdgcnas --K 8192 --dtype bf16 --rocprof
 ```
 
 ### Options
@@ -361,7 +361,7 @@ Config: base
 | Version              | TCC_EA0_RDREQ_DRAM_sum       | TCP_TCC_READ_REQ_sum         | Dispatches |
 |----------------------|------------------------------|------------------------------|------------|
 | v7_sliceN            |                    2,361,080 |                    8,388,608 |      1,002 |
-| v9_beyond_hotloop    |                    1,574,656 |                    8,388,608 |      1,002 |
+| v10_beyond_hotloop    |                    1,574,656 |                    8,388,608 |      1,002 |
 ```
 
 ## run_att.py

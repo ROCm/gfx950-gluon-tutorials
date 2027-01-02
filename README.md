@@ -10,7 +10,7 @@ The headline result: on `a16w16` (FP16, 4096×4096×8192), the naive Gluon basel
 
 ## Start Here
 
-If this is your first time in the repo, open **[`kernels/gemm/intra_wave/a16w16/README.md`](kernels/gemm/intra_wave/a16w16/README.md)** and follow the Acts I–IV narrative from `v0_naive` to `v9_beyond_hotloop`. Each version isolates one concept — a layout, a pipeline stage, a scheduling decision. Read it alongside the code, then run the kernel:
+If this is your first time in the repo, open **[`kernels/gemm/intra_wave/a16w16/README.md`](kernels/gemm/intra_wave/a16w16/README.md)** and follow the Acts I–IV narrative from `v0_naive` to `v10_beyond_hotloop`. Each version isolates one concept — a layout, a pipeline stage, a scheduling decision. Read it alongside the code, then run the kernel:
 
 ```bash
 cd kernels/gemm/intra_wave/a16w16
@@ -19,10 +19,10 @@ python bench.py --version 0 --K 8192 --dtype fp16
 
 Once you're comfortable there, the BF8 and MXFP4 kernels (`a8w8`, `a4w4`) show how the same design transfers to 8-bit and 4-bit compute with microscaling. Then [`kernels/attention/`](kernels/attention/README.md) takes the same reasoning to Flash Attention, where a third kind of instruction — the softmax's vector math — has to share a SIMD with the matrix pipe.
 
-**On an MI300X (gfx942)?** The kernels above target gfx950. [`kernels/gemm/gfx942/`](kernels/gemm/gfx942/README.md) ports the two a16w16 GEMM designs, `intra_wave` and `inter_wave`, to MI300X and walks through what CDNA3 changes in each; it reads best after `v9_beyond_hotloop`.
+**On an MI300X (gfx942)?** The kernels above target gfx950. [`kernels/gemm/gfx942/`](kernels/gemm/gfx942/README.md) ports the two a16w16 GEMM designs, `intra_wave` and `inter_wave`, to MI300X and walks through what CDNA3 changes in each; it reads best after `v10_beyond_hotloop`.
 
 > [!TIP]
-> Every version README follows the same shape: **Motivation → Design → Performance Analysis → What Comes Next.** If you only want the fastest FP16 kernel, jump to `v9_beyond_hotloop`. If you want to understand *why* it's fast, start from `v0_naive`.
+> Every version README follows the same shape: **Motivation → Design → Performance Analysis → What Comes Next.** If you only want the fastest FP16 kernel, jump to `v10_beyond_hotloop`. If you want to understand *why* it's fast, start from `v0_naive`.
 
 ---
 
