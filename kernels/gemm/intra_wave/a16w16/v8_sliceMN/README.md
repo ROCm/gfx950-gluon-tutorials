@@ -243,34 +243,23 @@ Unlike the parametric improvements, a tensor-granularity load engine *does* chan
 
 ### 5.1. v7 and v8
 
-We compare v7 (slice N only) and v8 (slice M and N) at two K values — K=8192 (moderate) and K=16384 (large, high HBM contention):
+![TFLOPS and in-loop MFMA efficiency of v7 and v8 against K from 512 to 65536, for M = N = 4096. Up to K = 8192 the TFLOPS of both rise, to 1,515 for v7 and 1,530 for v8, and the efficiency is between 80 and 95%. From K = 16384 on both fall. At K = 32768 v7 has 1,284 TFLOPS and 58.5% efficiency, v8 has 1,395 TFLOPS and 68.8%.](images/v7_v8_tflops.svg)
 
-| Version                        |     K | TFLOPS | MFMA Eff. |
-|--------------------------------|-------|--------|-----------|
-| v7_sliceN + llir+amdgcnas      |  8192 |   1476 |    93.30% |
-| v7_sliceN + llir+amdgcnas      | 16384 |   1398 |    78.44% |
-| v8_sliceMN + llir+amdgcnas     |  8192 |   1485 |    93.75% |
-| v8_sliceMN + llir+amdgcnas     | 16384 |   1369 |    85.14% |
+*bf16, both kernels with `llir+amdgcnas`, on one MI355X at its 1400 W power cap with Triton `gfx950-tutorial-v3.1`. TFLOPS: graph replay of back-to-back dispatches over rotating cold input sets, with a 0.25 s warm-up and a 1 s window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), median of nine runs for v7 and 18 for v8. In-loop MFMA efficiency: thread trace of one dispatch, median of 15 traces; single traces scatter by several points, most at small K, where the loop has few iterations. The values are in [`scripts/plot_tflops_vs_k.py`](../../../../../scripts/plot_tflops_vs_k.py).*
 
-Performance is collected using:
+- **From K = 1024 to 8192, v8's loop is 1 to 7 points more efficient, but v8 is only 1–2% faster** (K = 2560 is an exception, see below). Both kernels run at the power cap. The one that waits less draws more power per cycle, so the GPU clocks it lower: 1,941 MHz for v7 and 1,835 MHz for v8 at K = 1536. That takes back most of the gain.
+- **From K = 16384 on, both loops lose efficiency, and v8 loses less.** v8 spends 27–41% fewer cycles per iteration waiting to issue a `buffer_load`, and its efficiency is 4 to 10 points higher. At K = 32768 that makes it 8.6% faster, at K = 65536 4.1%. The clock takes back part of the gain here too (2,064 MHz for v7 and 1,871 MHz for v8 at K = 32768).
+- **At K = 16384 v8's speed changes from run to run**, between 1,362 and 1,469 TFLOPS, while v7 stays between 1,401 and 1,420. The medians are less than 1% apart.
+- **At K = 512 v8 is 5% faster, mostly because of its epilogue**, which is about 9% shorter. The loop has only 3 iterations there.
+- **At K = 2560 v8 gains nothing.** Both loops wait about 900 cycles per iteration to issue their loads. We do not know why this K is slow.
+
+So spreading the loads makes the loop wait less, but at large K it does not remove the wait: from K = 16384 on, even v8 is slower than at K = 8192. §5.2 shows why.
+
+This command runs both measurements once, here for K = 32768. (K = 1536, 2560 and 3584 are not in the list of sizes in `bench.py`; add them to `get_x_vals()` first.)
+
 ```bash
-python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+amdgcnas --K 8192 --dtype fp16
-python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+amdgcnas --K 16384 --dtype fp16
+python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+amdgcnas --K 32768 --dtype bf16
 ```
-
-At K=8192 both kernels reach 93–94% MFMA efficiency. At K=16384 both lose efficiency in the measurement window, v7 falling to 78.4% and v8 to 85.1%, and both slow down. v8 holds more of its efficiency but is not faster: its median is 1369 TFLOPS against v7's 1398, and its three runs spread from 1363 to 1432. (At this shape the two columns need not line up: TFLOPS is a mean over the 1 s window, MFMA efficiency one traced dispatch.) So spreading the loads over the loop does not, on its own, hold the throughput at large K.
-
-The thread traces show what v8 gains, here over more values of K (bf16, medians of 15 traces; single traces differ by up to 6 points from the median). One loop iteration has 4,096 cycles of MFMAs and 32 `buffer_load`s per wave in both kernels:
-
-| M = N = 4096 | K = 4096 | 8192 | 16384 | 32768 | 65536 |
-|---|---|---|---|---|---|
-| In-loop MFMA efficiency, v7 | 92.5% | 91.5% | 73.8% | 58.5% | 63.7% |
-| In-loop MFMA efficiency, v8 | 93.5% | 93.1% | 77.4% | 68.8% | 71.1% |
-| Stall at `buffer_load`, cycles per iteration, v7 | 420 | 458 | 1,462 | 2,801 | 2,273 |
-| Stall at `buffer_load`, cycles per iteration, v8 | 347 | 365 | 1,073 | 1,648 | 1,338 |
-
-- **Up to K = 8192, v7 hardly waits for its loads**, so v8 has little to gain: 1 to 2 points. About 200 of the stall cycles are only what it takes to issue 32 loads.
-- **From K = 16384 on, v8 stalls 27–41% less than v7** and gains 4 to 10 points. But more than 1,000 cycles per iteration remain. §5.2 shows where they come from.
 
 ### 5.2. Bottleneck Analysis: At Large K the Loads Still Wait
 

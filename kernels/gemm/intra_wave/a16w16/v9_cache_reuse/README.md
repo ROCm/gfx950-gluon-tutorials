@@ -278,13 +278,13 @@ Change in TFLOPS against v9 without the start halves (bf16, median of five runs)
 
 ## 5. Performance
 
-![TFLOPS of v8 and v9 against K from 512 to 65536, for M = N = 4096 and M = N = 8192. At 4096 x 4096 v9 equals v8 at K = 512, is 2 to 5% above it from K = 1024 to 8192, and 14% above it from K = 16384. At 8192 x 8192 the two are within about 3% up to K = 32768, and v9 is 6.8% above v8 at K = 65536.](images/v8_v9_tflops.svg)
+![TFLOPS of v8 and v9 against K from 512 to 65536, for M = N = 4096 and M = N = 8192. At 4096 x 4096 v9 equals v8 at K = 512, is 2 to 5% above it from K = 1024 to 8192, and about 14% above it from K = 16384. At 8192 x 8192 the two are within about 3% up to K = 32768, and v9 is 6.8% above v8 at K = 65536.](images/v8_v9_tflops.svg)
 
-*bf16, both kernels with `llir+amdgcnas`, on one MI355X at its 1400 W power cap with Triton `gfx950-tutorial-v3.1`. Timed by graph replay of back-to-back dispatches over rotating cold input sets, with a 0.25 s warm-up and a 1 s window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)). Each point is the median of nine runs. The values are in [`scripts/plot_tflops_vs_k.py`](../../../../../scripts/plot_tflops_vs_k.py).*
+*bf16, both kernels with `llir+amdgcnas`, on one MI355X at its 1400 W power cap with Triton `gfx950-tutorial-v3.1`. Timed by graph replay of back-to-back dispatches over rotating cold input sets, with a 0.25 s warm-up and a 1 s window ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)). Each point is the median of nine runs (18 for v8 at M = N = 4096). The values are in [`scripts/plot_tflops_vs_k.py`](../../../../../scripts/plot_tflops_vs_k.py).*
 
 **At M = N = 4096:**
 
-- **From K = 16384 on, v9 leads by 14%.** v8's loop waits for memory there (§2). In v9 a load at K = 32768 takes 1,241 cycles on average instead of 2,322, which is within the 1,400 cycles or so that the loop can hide. The in-loop MFMA efficiency stays between 90% and 94% (medians of five traces).
+- **From K = 16384 on, v9 leads by about 14%.** v8's loop waits for memory there (§2). In v9 a load at K = 32768 takes 1,241 cycles on average instead of 2,322, which is within the 1,400 cycles or so that the loop can hide. The in-loop MFMA efficiency stays between 90% and 94% (medians of five traces).
 - **Between K = 1024 and 8192, v9 leads by 2–5%.** The loop hides most of the latency there, so shorter loads help less.
 - **At K = 512 the two are equally fast.** Such a launch spends most of its time outside the loop. The better L2 reuse alone makes v9 3.7% faster, but the start halves lose about as much again through the C stores (§4.4).
 
