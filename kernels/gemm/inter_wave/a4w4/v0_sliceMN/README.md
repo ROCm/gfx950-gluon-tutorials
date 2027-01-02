@@ -4,7 +4,7 @@
   <img src="images/maturity_radar.png" alt="8-wave a4w4 v0_sliceMN optimization maturity" width="300">
 </p>
 
-**Optimization maturity (rough).** Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md); the polygon vs the dashed "optimal" envelope shows how mature this kernel is.
+**Optimization maturity (rough).** Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md); the polygon vs the dashed "optimal" envelope shows how mature this kernel is.
 
 
 ## 1. What changed from the 4-wave kernel
@@ -60,12 +60,12 @@ of the window. This **8-wave, no-AGPR** kernel
 
 | K | this kernel TFLOPS | this kernel MFMA eff | `intra_wave/a4w4 v1` TFLOPS | `intra_wave/a4w4 v1` MFMA eff |
 |---|---|---|---|---|
-| 8192  | 3644 | 54.9% | **4797** | **89.4%** |
-| 16384 | 4112 | 54.9% | **5311** | **90.5%** |
-| 32768 | 4336 | 55.7% | **5596** | **90.4%** |
+| 8192  | 3644 | 54.9% | **5030** | **91.9%** |
+| 16384 | 4112 | 54.9% | **5441** | **91.9%** |
+| 32768 | 4336 | 55.7% | **5618** | **91.3%** |
 
 The hot loop is spill-free but reaches only **~55% loop MFMA efficiency**, and this baseline
-**trails the tuned 4-wave `intra_wave/a4w4/v1`** (89–91% MFMA) on TFLOPS at every K (the 4-wave kernel is 29–32% faster). Two reasons:
+**trails the tuned 4-wave `intra_wave/a4w4/v1`** (91–92% MFMA) on TFLOPS at every K (the 4-wave kernel is 30–38% faster). Two reasons:
 the B-scale byte-shuffle (11 `v_perm` + 16 `ds_read_u8`, §2) keeps the loop
 LDS/scale-throughput-bound rather than latency-bound — so the 8-wave's ping-pong latency-hiding
 has little to hide — and the halved 8-wave VGPR budget (256 per wave, against the 4-wave kernel's 512) is a real cost. Eliminating the

@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="v3_lds optimization maturity (current)" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (`v2_async_copy`), right = this version (`v3_lds`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
+**Optimization maturity (rough).** Left = previous (`v2_async_copy`), right = this version (`v3_lds`). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
 
 
 > [!NOTE]

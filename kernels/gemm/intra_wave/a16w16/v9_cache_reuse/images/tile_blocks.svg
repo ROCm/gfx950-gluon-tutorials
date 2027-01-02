@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 528" width="912" height="528" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" role="img" aria-label="Two 32 by 32 grids of tiles for M = N = 8192, showing which tiles the first 256 workgroups compute. Left, get_pids: 32 rows by 8 columns, one 4 by 8 patch per XCD stacked on top of each other, so A tile 0 is read by XCD 0 only and B tile 0 by all 8 XCDs. Right, get_pids_blocks: one block of 16 by 16 tiles, so A tile 0 is read by XCDs 0 and 1, and B tile 0 by XCDs 0, 2, 4 and 6. The next workgroups fill the other three blocks.">
+<rect x="0.5" y="0.5" width="911" height="527" rx="6" fill="#ffffff" stroke="#e2e2e2"/>
+<text x="66" y="34" text-anchor="start" style="font-size:16px;font-weight:600;fill:#1a1a1a">Consecutive tiles per XCD (get_pids)</text>
+<text x="66" y="54" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">the first 256 workgroups cover 32 rows × 8 columns</text>
+<text x="242" y="82" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">n: B tile (256 columns)</text>
+<text transform="translate(34,280.0) rotate(-90)" text-anchor="middle" style="font-size:12.5px;fill:#5f5f5f">m: A tile (256 rows)</text>
+<rect x="66" y="104" width="352" height="352" fill="#fafafa" stroke="#9a9a9a" stroke-width="1" />
+<text x="71.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">0</text>
+<text x="59" y="113.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">0</text>
+<text x="159.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">8</text>
+<text x="59" y="201.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">8</text>
+<text x="247.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">16</text>
+<text x="59" y="289.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">16</text>
+<text x="335.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">24</text>
+<text x="59" y="377.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">24</text>
+<path d="M77 104v352M66 115h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M88 104v352M66 126h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M99 104v352M66 137h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M110 104v352M66 148h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M121 104v352M66 159h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M132 104v352M66 170h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M143 104v352M66 181h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M154 104v352M66 192h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M165 104v352M66 203h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M176 104v352M66 214h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M187 104v352M66 225h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M198 104v352M66 236h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M209 104v352M66 247h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M220 104v352M66 258h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M231 104v352M66 269h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M242 104v352M66 280h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M253 104v352M66 291h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M264 104v352M66 302h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M275 104v352M66 313h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M286 104v352M66 324h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M297 104v352M66 335h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M308 104v352M66 346h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M319 104v352M66 357h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M330 104v352M66 368h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M341 104v352M66 379h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M352 104v352M66 390h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M363 104v352M66 401h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M374 104v352M66 412h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M385 104v352M66 423h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M396 104v352M66 434h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M407 104v352M66 445h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<rect x="66" y="104" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="148" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="192" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="236" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="280" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="324" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="368" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="412" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="66" y="104" width="352" height="11" fill="none" stroke="#eb6834" stroke-width="2.2" />
+<rect x="66" y="104" width="11" height="352" fill="none" stroke="#1a1a1a" stroke-width="1.6" stroke-dasharray="4 3"/>
+<text x="113" y="134" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 0</text>
+<text x="113" y="178" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 1</text>
+<text x="113" y="222" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 2</text>
+<text x="113" y="266" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 3</text>
+<text x="113" y="310" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 4</text>
+<text x="113" y="354" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 5</text>
+<text x="113" y="398" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 6</text>
+<text x="113" y="442" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 7</text>
+<rect x="66" y="472" width="16" height="10" fill="none" stroke="#eb6834" stroke-width="2.2" />
+<text x="90" y="482" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">A tile 0: read by XCD 0 only</text>
+<rect x="66" y="496" width="16" height="10" fill="none" stroke="#1a1a1a" stroke-width="1.6" stroke-dasharray="4 3"/>
+<text x="90" y="506" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">B tile 0: read by all 8 XCDs</text>
+<text x="512" y="34" text-anchor="start" style="font-size:16px;font-weight:600;fill:#1a1a1a">In blocks of 16 × 16 tiles (get_pids_blocks)</text>
+<text x="512" y="54" text-anchor="start" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">the first 256 workgroups cover one block</text>
+<text x="688" y="82" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">n: B tile (256 columns)</text>
+<text transform="translate(480,280.0) rotate(-90)" text-anchor="middle" style="font-size:12.5px;fill:#5f5f5f">m: A tile (256 rows)</text>
+<rect x="512" y="104" width="352" height="352" fill="#fafafa" stroke="#9a9a9a" stroke-width="1" />
+<text x="517.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">0</text>
+<text x="505" y="113.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">0</text>
+<text x="605.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">8</text>
+<text x="505" y="201.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">8</text>
+<text x="693.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">16</text>
+<text x="505" y="289.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">16</text>
+<text x="781.5" y="98" text-anchor="middle" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">24</text>
+<text x="505" y="377.5" text-anchor="end" style="font-size:11.5px;font-weight:400;fill:#5f5f5f">24</text>
+<path d="M523 104v352M512 115h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M534 104v352M512 126h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M545 104v352M512 137h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M556 104v352M512 148h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M567 104v352M512 159h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M578 104v352M512 170h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M589 104v352M512 181h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M600 104v352M512 192h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M611 104v352M512 203h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M622 104v352M512 214h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M633 104v352M512 225h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M644 104v352M512 236h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M655 104v352M512 247h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M666 104v352M512 258h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M677 104v352M512 269h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M688 104v352M512 280h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M699 104v352M512 291h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M710 104v352M512 302h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M721 104v352M512 313h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M732 104v352M512 324h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M743 104v352M512 335h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M754 104v352M512 346h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M765 104v352M512 357h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M776 104v352M512 368h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M787 104v352M512 379h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M798 104v352M512 390h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M809 104v352M512 401h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M820 104v352M512 412h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M831 104v352M512 423h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M842 104v352M512 434h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<path d="M853 104v352M512 445h352" stroke="#ececec" stroke-width="1" fill="none"/>
+<rect x="512" y="104" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="600" y="104" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="512" y="148" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="600" y="148" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="512" y="192" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="600" y="192" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="512" y="236" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<rect x="600" y="236" width="88" height="44" fill="#dbe9fa" stroke="#2a78d6" stroke-width="1.6" />
+<text x="559" y="134" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 0</text>
+<text x="647" y="134" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 1</text>
+<text x="559" y="178" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 2</text>
+<text x="647" y="178" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 3</text>
+<text x="559" y="222" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 4</text>
+<text x="647" y="222" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 5</text>
+<text x="559" y="266" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 6</text>
+<text x="647" y="266" text-anchor="middle" style="font-size:13px;font-weight:600;fill:#1a1a1a">XCD 7</text>
+<text x="536" y="482" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">A tile 0: read by XCDs 0 and 1</text>
+<text x="536" y="506" text-anchor="start" style="font-size:13px;font-weight:400;fill:#1a1a1a">B tile 0: read by XCDs 0, 2, 4 and 6</text>
+<rect x="688" y="104" width="176" height="176" fill="none" stroke="#8a8a8a" stroke-width="1.4" />
+<text x="776" y="196" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">workgroups 256 to 511</text>
+<rect x="512" y="280" width="176" height="176" fill="none" stroke="#8a8a8a" stroke-width="1.4" />
+<text x="600" y="372" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">512 to 767</text>
+<rect x="688" y="280" width="176" height="176" fill="none" stroke="#8a8a8a" stroke-width="1.4" />
+<text x="776" y="372" text-anchor="middle" style="font-size:12.5px;font-weight:400;fill:#5f5f5f">768 to 1023</text>
+<rect x="512" y="104" width="352" height="11" fill="none" stroke="#eb6834" stroke-width="2.2" />
+<rect x="512" y="104" width="11" height="352" fill="none" stroke="#1a1a1a" stroke-width="1.6" stroke-dasharray="4 3"/>
+<rect x="512" y="472" width="16" height="10" fill="none" stroke="#eb6834" stroke-width="2.2" />
+<rect x="512" y="496" width="16" height="10" fill="none" stroke="#1a1a1a" stroke-width="1.6" stroke-dasharray="4 3"/>
+</svg>

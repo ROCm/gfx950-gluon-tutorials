@@ -13,20 +13,21 @@ kernel versions, and the measured performance.
 | ver | dir | B-scale handling | K=8192 | K=32768 | loop MFMA eff |
 |---|---|---|---|---|---|
 | **v0** | [`v0_sliceMN`](v0_sliceMN/README.md) | N-sliced `[128,8]` halves → `ds_read_u8` + `v_perm` | 3644 | 4336 | ~55% |
-| **v1** | [`v1_combineBsc`](v1_combineBsc/README.md) | combined `[256,8]` → `ds_read_b64_tr_b8` | 4217 | **5036** | ~80% |
-| **v2** | [`v2_mfma32x32x64`](v2_mfma32x32x64/README.md) | v1's combined `[256,8]`; **32×32×64 MFMA** | **4281** | 4906 | **95–98%** |
+| **v1** | [`v1_combineBsc`](v1_combineBsc/README.md) | combined `[256,8]` → `ds_read_b64_tr_b8` | 4217 | 5036 | ~80% |
+| **v2** | [`v2_mfma32x32x64`](v2_mfma32x32x64/README.md) | v1's combined `[256,8]`; **32×32×64 MFMA** | **4676** | **5126** | **~97%** |
 
 > [!IMPORTANT]
-> **v2 is the most efficient version, but the fastest only at K=8192.** It leads v1 by +1.5% there
-> and trails it by 1.6% at K=16384 (4654 vs 4728). At K=32768 the two are level: v1 is 1–3% ahead in
-> the 1 s window, v2 1.7% ahead after 6 s of load. v2 runs its loop at
-> 95–98% MFMA efficiency against v1's ~80%, but its denser MFMA stream draws more power, so at the
-> 1400 W cap the GPU runs it at a lower clock (1376 vs 1704 MHz in the window at K=32768), which
-> takes the margin back. `bench.py` defaults to v2 (`--version 2`).
+> **v2 is the most efficient version and the fastest.** It leads v1 by 11% at K=8192, 4% at K=16384
+> (4936 vs 4728) and 2% at K=32768. v2 runs its loop at ~97% MFMA efficiency against v1's ~80%, but its
+> denser MFMA stream draws more power, so at the 1400 W cap the GPU runs it at a lower clock (1392 vs
+> 1704 MHz in the window at K=32768), which takes most of the margin back. Only v2 has the start
+> halves of [`a16w16/v9` §4](../../intra_wave/a16w16/v9_cache_reuse/README.md#4-reuse-across-xcds-start-on-different-halves)
+> and the shorter epilogue of [`a16w16/v10` §4](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#4-a-shorter-epilogue); the
+> epilogue matters most at small K. `bench.py` defaults to v2 (`--version 2`).
 
 **v2** ([`v2_mfma32x32x64`](v2_mfma32x32x64/README.md)) widens the MFMA **16×16×128 → 32×32×64**
-with a width-matched, bank-conflict-free LDS layout. That lifts loop MFMA efficiency to **95–98%**
-and keeps it **spill-free at 244 VGPRs**, where v0 and v1 spill 26 and 12.
+with a width-matched, bank-conflict-free LDS layout. That lifts loop MFMA efficiency to **~97%**
+and keeps it **spill-free at 256 VGPRs**, where v0 and v1 spill 26 and 12.
 
 **v1** eliminates v0's B-scale `v_perm` and is worth **+15% to +16%** over v0 at every K. It is the step v2 builds on.
 **v0** is the pedagogical baseline that exposes the problem.
@@ -74,7 +75,8 @@ Inputs are packed MXFP4 (uint8) with e8m0 scales; the output is bf16. Clear
 
 ## 4. Files
 
-- `get_pids` is imported from the shared [`kernels/gemm/utils/common.py`](../../utils/common.py).
+- `get_pids` (v0, v1), `get_pids_magic`, `get_pids_blocks`, `tile_mapping` and `get_half_starts` (v2) are imported from the shared
+  [`kernels/gemm/utils/common.py`](../../utils/common.py).
 - `bench.py` — correctness (vs dequantized `torch.mm`) + TFLOPS (graph-replay protocol) + `--rocprof`
   rotating-tensor mode, with the MXFP4 input generation from the 4-wave `a4w4/bench.py`.
 - Perf is collected with the shared [`scripts/collect_perf.py`](../../../../scripts/collect_perf.py)

@@ -25,7 +25,7 @@ Build a comprehensive collection of optimized GPU kernels using Gluon, with:
 | Workstream | Task | Status |
 |------------|------|:------:|
 | **Compute-Bound GEMM** | | |
-| Tile Sizes | Generalize v9_beyond_hotloop with tile 128×256×64, 256×128×64, and 128×128×128 | :calendar: |
+| Tile Sizes | Generalize v10_beyond_hotloop with tile 128×256×64, 256×128×64, and 128×128×128 | :calendar: |
 | Tile Sizes | Generalize the MFMA scheduler and amdgcnas to work with more tile sizes | :calendar: |
 | Tile Sizes | Design heuristic to pick tile size based on problem size | :calendar: |
 | 4-bit + Scales | Implement baseline 4-bit MoE kernel in Gluon | :calendar: |

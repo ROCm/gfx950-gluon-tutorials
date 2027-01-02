@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="v7_sliceN optimization maturity (current)" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (`v6_loop_unroll`), right = this version (`v7_sliceN`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
+**Optimization maturity (rough).** Left = previous (`v6_loop_unroll`), right = this version (`v7_sliceN`). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
 
 
 ## 1. Directory Structure
@@ -278,4 +278,4 @@ The trace below shows tightly packed MFMA instructions with minimal gaps between
 
 ## 5. What Comes Next
 
-With ~93% MFMA efficiency, little is left inside the hot loop of this design. In [`v8_sliceMN`](../v8_sliceMN/README.md), we push slicing further by also splitting A along M — reducing peak register pressure and spreading the buffer loads more evenly through the loop. Then [`v9_beyond_hotloop`](../v9_beyond_hotloop/README.md) shifts focus outside the loop, to L2 cache locality via XCD-aware PID remapping.
+With ~93% MFMA efficiency, little is left inside the hot loop of this design. In [`v8_sliceMN`](../v8_sliceMN/README.md), we push slicing further by also splitting A along M — reducing peak register pressure and spreading the buffer loads more evenly through the loop. Then [`v9_cache_reuse`](../v9_cache_reuse/README.md) makes the loads themselves faster, with XCD-aware PID remapping and more reuse between XCDs, and [`v10_beyond_hotloop`](../v10_beyond_hotloop/README.md) shortens what runs outside the loop.

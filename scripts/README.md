@@ -25,7 +25,8 @@ The first group drives the GEMM kernels; the second belongs to
 | [`run_counter_collection.py`](#run_counter_collectionpy) | hardware counter collection |
 | [`install_att_decoder.sh`](#install_att_decodersh) | fetch the ROCm 7.0-style ATT trace decoder |
 | [`occ.sh`](#occsh) | occupancy / register usage for a compiled kernel |
-| [`gen_performance_chart.py`](#gen_performance_chartpy) | regenerate the a16w16 v0→v9 performance chart |
+| [`gen_performance_chart.py`](#gen_performance_chartpy) | regenerate the a16w16 v0→v10 performance chart |
+| [`plot_tflops_vs_k.py`](#plot_tflops_vs_kpy) | regenerate the TFLOPS-against-K charts of a16w16 v8, v9 and v10 |
 | [`plot_perf_summary.py`](#plot_perf_summarypy) | regenerate the GEMM 4-wave-vs-8-wave summary chart |
 | [`plot_scheduling_models.py`](#plot_scheduling_modelspy) | regenerate the three scheduling-model diagrams in `gemm/README.md` |
 | [`plot_maturity_radar.py`](#plot_maturity_radarpy) | regenerate the optimization-maturity radar in each GEMM kernel README |
@@ -93,14 +94,14 @@ dispatches from the trace by the run's start and end on the trace's clock (`CLOC
 
 ```bash
 # one kernel: --cwd is the bench.py's directory, everything after -- is its command line
-python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 --name a16w16_v9 \
-    -- python bench.py --version 9 --K 8192 --dtype fp16
+python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 --name a16w16_v10 \
+    -- python bench.py --version 10 --K 8192 --dtype fp16
 # a config that needs an environment variable: set it for the whole command
 TRITON_AMDGCNAS_PLUGIN=1 python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a8w8 \
     --name a8w8_amdgcnas -- python bench.py --K 16384
 # several runs on one plot (up to 8): relative to each run's last-0.5 s median, or --absolute;
 # --until 0.5 shows only the first 0.5 s
-python scripts/run_timeline.py plot timeline/a16w16_v9.csv timeline/a8w8_amdgcnas.csv \
+python scripts/run_timeline.py plot timeline/a16w16_v10.csv timeline/a8w8_amdgcnas.csv \
     -o timeline/all.png
 ```
 
@@ -131,7 +132,7 @@ Run from the repo root, with no compiler-plugin env vars set:
 ```bash
 python scripts/collect_perf.py --kernel a16w16 --K 8192  --dtype fp16
 python scripts/collect_perf.py --kernel a8w8   --K 16384
-python scripts/collect_perf.py --kernel a4w4   --version 1 --K 32768
+python scripts/collect_perf.py --kernel a4w4   --version 2 --K 32768
 ```
 
 Options: `--kernel {a16w16,a8w8,a4w4}`, `--M/--N/--K`, `--version`,
@@ -150,9 +151,17 @@ waves-per-EU. Assumes a CDNA target.
 
 ## gen_performance_chart.py
 
-Regenerates `kernels/gemm/intra_wave/a16w16/images/performance_chart.png` — the v0 → v9
+Regenerates `kernels/gemm/intra_wave/a16w16/images/performance_chart.png` — the v0 → v10
 optimization-journey chart. Bars are TFLOPS (left axis), the red line is MFMA efficiency (right
 axis), one bar per version. The numbers are a table inside the script; edit it when they change.
+
+## plot_tflops_vs_k.py
+
+Regenerates three charts under `kernels/gemm/intra_wave/a16w16/`: `v8_sliceMN/images/v7_v8_tflops.svg`,
+`v9_cache_reuse/images/v8_v9_tflops.svg` and `v10_beyond_hotloop/images/v9_v10_tflops.svg`. Each shows
+TFLOPS against K of a version and the one before it in bf16. The v8 chart is for M = N = 4096 and has
+the in-loop MFMA efficiency on a second axis; the other two are for M = N = 4096 and 8192. The numbers
+are tables inside the script; edit them when they change.
 
 ## plot_perf_summary.py
 
@@ -170,10 +179,10 @@ same SIMD0 workload (2 regions of 4 MFMA, each needing 2 `ds_read` and issuing 2
 
 ## plot_maturity_radar.py
 
-Regenerates `images/maturity_radar.png` in each GEMM kernel directory (the a16w16 v0-v9 journey,
-a8w8, a4w4, and the inter-wave kernels): a radar of six scores from 1 (naive) to 5 (optimal):
-codegen, global latency, LDS latency, LDS bank conflicts, scheduling and L2 locality, plus a
-seventh, clock frequency, for the inter-wave a4w4 series. The scores are a `SCORES` table inside
+Regenerates `images/maturity_radar.png` in each GEMM kernel directory (the a16w16 v0-v10 journey,
+a8w8, a4w4, and the inter-wave kernels): a radar of seven scores from 1 (naive) to 5 (optimal):
+codegen, global prefetch, LDS prefetch, LDS bank conflicts, scheduling, cache reuse and the
+work outside the loop, plus an eighth, clock frequency, for the inter-wave a4w4 series. The scores are a `SCORES` table inside
 the script.
 
 ## install_att_decoder.sh
@@ -235,7 +244,7 @@ python scripts/run_perf_table.py --kernel a16w16 --versions 5 6 7 8 --configs ba
 python scripts/run_perf_table.py --kernel a8w8 --configs llir+amdgcnas --K 8192
 
 # with a kernel-trace cross-check of every row:
-python scripts/run_perf_table.py --kernel a16w16 --versions 9 --configs llir+amdgcnas --K 8192 --dtype bf16 --rocprof
+python scripts/run_perf_table.py --kernel a16w16 --versions 10 --configs llir+amdgcnas --K 8192 --dtype bf16 --rocprof
 ```
 
 ### Options
@@ -354,7 +363,7 @@ Config: base
 | Version              | TCC_EA0_RDREQ_DRAM_sum       | TCP_TCC_READ_REQ_sum         | Dispatches |
 |----------------------|------------------------------|------------------------------|------------|
 | v7_sliceN            |                    2,361,080 |                    8,388,608 |      1,002 |
-| v9_beyond_hotloop    |                    1,574,656 |                    8,388,608 |      1,002 |
+| v9_cache_reuse       |                    1,574,656 |                    8,388,608 |      1,002 |
 ```
 
 ## run_att.py

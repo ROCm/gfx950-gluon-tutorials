@@ -22,16 +22,17 @@ Instead of the MFMA scheduler + AGPR-pinned accumulators + amdgcnas, they launch
 4096×4096, Triton `gfx950-tutorial-v3.1`: graph replay of back-to-back dispatches over rotating
 cold input sets, a 0.25 s warm-up then a 1 s window ([`docs/benchmarking.md`](../../../docs/benchmarking.md)),
 the median of three runs on one MI355X at its 1400 W power cap; per-SIMD loop MFMA efficiency from
-an ATT trace of the dispatch in the middle of the window. One headline shape per data type — FP16
+an ATT trace of the dispatch in the middle of the window (a16w16, a8w8 and a4w4 `v2`: the median of
+four traces). One headline shape per data type — FP16
 K=8192, BF8 K=16384, MXFP4 K=32768:
 
 | Kernel | K | TFLOPS / MFMA eff | VGPR / spills |
 |---|---|---|---|
-| inter_wave/a16w16 (fp16) | 8192 | 1452 / 98.58% | 242 / 0 |
-| inter_wave/a8w8 (BF8) | 16384 | 3111 / 97.04% | 256 / 8 |
+| inter_wave/a16w16 (fp16) | 8192 | 1485 / 98.74% | 249 / 0 |
+| inter_wave/a8w8 (BF8) | 16384 | 3235 / 98.10% | 252 / 0 |
 | inter_wave/a4w4 `v0` (MXFP4) | 32768 | 4336 / 55.74% | 256 / 26 |
 | inter_wave/a4w4 `v1` (MXFP4) | 32768 | 5036 / 80.66% | 256 / 12 |
-| inter_wave/a4w4 `v2` (MXFP4) | 32768 | 4906 / 98.06% | 244 / 0 |
+| inter_wave/a4w4 `v2` (MXFP4) | 32768 | 5126 / 96.52% | 256 / 0 |
 
 ## 3. Running
 
@@ -44,5 +45,5 @@ raises its clock but not its cycle counts). `--skip-att` skips the ATT pass.
 ```bash
 python scripts/collect_perf.py --kernel a16w16 --K 8192  --dtype fp16
 python scripts/collect_perf.py --kernel a8w8   --K 16384
-python scripts/collect_perf.py --kernel a4w4   --version 1 --K 32768
+python scripts/collect_perf.py --kernel a4w4   --version 2 --K 32768
 ```

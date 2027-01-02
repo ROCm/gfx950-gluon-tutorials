@@ -60,12 +60,12 @@ faster.
 dispatches over rotating cold input sets, a 0.25 s warm-up then a 1 s window
 ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)), the median of three runs on one
 MI355X at its 1400 W power cap; MFMA efficiency from an ATT trace of the dispatch in the middle of
-the window. The inputs are `randn` quantized to MXFP4
+the window (v1: the median of four traces). The inputs are `randn` quantized to MXFP4
 ([`mxfp4_inputs.py`](../../utils/mxfp4_inputs.py)).
 
 | Version | TFLOPS | MFMA Eff. |
 |---------|--------|-----------|
 | v0_sliceN  | 4988 | 70.5% |
-| v1_sliceMN | 5596 | 90.4% |
+| v1_sliceMN | 5618 | 91.3% |
 
 See each version's README for the full per-config table.

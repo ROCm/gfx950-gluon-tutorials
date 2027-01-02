@@ -31,8 +31,8 @@ and this script writes them out against time since the run's first dispatch, so 
 transient and the settled level (docs/benchmarking.md section 4) show as they happen.
 
     # One kernel: --cwd is the bench.py's directory; everything after -- is its command line.
-    python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 --name a16w16_v9 \\
-        -- python bench.py --version 9 --K 8192 --dtype fp16
+    python scripts/run_timeline.py run --cwd kernels/gemm/intra_wave/a16w16 --name a16w16_v10 \\
+        -- python bench.py --version 10 --K 8192 --dtype fp16
 
     # Several runs on one plot: each dispatch's time over its run's last 0.5 s median, or
     # --absolute for microseconds.
@@ -144,7 +144,7 @@ def write_pm(path: str, ticks: dict, first_ns: int) -> None:
 
 
 # The firmware publishes each 1 ms table late, and not all of it by the same amount. Measured on
-# MI355X (PMFW 4.86.11.2) with a16w16 v9 at K = 1024, 2048 and 8192 against the kernel trace: a
+# MI355X (PMFW 4.86.11.2) with the a16w16 GEMM at K = 1024, 2048 and 8192 against the kernel trace: a
 # table's energy and busy time cover the tick that ended about 0.5 ms before the table appeared,
 # its clock accumulator the tick before that (about 1 ms), and its clock limit is the one the
 # firmware set for the next tick. ``run`` estimates the first two for every run

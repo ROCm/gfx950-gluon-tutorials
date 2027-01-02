@@ -24,13 +24,13 @@
 
 import torch
 import triton
-from common import get_pids
+from common import get_half_starts, get_pids, get_pids_blocks, tile_block, tile_mapping
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
 
 @gluon.jit
-def v9_beyond_hotloop(
+def v9_cache_reuse(
     a_ptr,
     b_ptr,
     c_ptr,
@@ -49,20 +49,34 @@ def v9_beyond_hotloop(
     GRID_MN: gl.constexpr,
     NUM_XCDS: gl.constexpr,
     GROUP_SIZE_M: gl.constexpr,  #
+    TILE_BLOCK: gl.constexpr,
+    SPLIT_A: gl.constexpr,
+    SPLIT_B: gl.constexpr,
 ):
     """
-    Beyond the hot loop: L2 locality + interleaved epilogue on top of v8_sliceMN.
+    Cache reuse: v8_sliceMN with a different assignment of tiles to workgroups.
 
-    Builds on v8's slice-both-M-and-N design (4 quadrant accumulators, unrolled by 2,
-    pre-computed _next offsets) and adds:
+    The prologue, the hot loop and the epilogue are v8's. What changes is which tile a workgroup
+    computes and which half of it comes first, so that more of the loads find their data in a cache,
+    and fewer wait for HBM:
 
-    1. XCD-aware PID remapping + GROUP_SIZE_M workgroup swizzling for L2 cache locality.
-    2. Interleaved epilogue using extract_slice: each 128x128 accumulator is split into
-       two 64x128 sub-tiles along M. Stores for sub-tile i are pipelined with the MFMA
-       computing sub-tile i+1, spreading write traffic over time.
+    1. XCD-aware PID remapping + GROUP_SIZE_M workgroup swizzling, so that workgroups of one XCD share
+       tiles in its L2 (README section 3).
+    2. Workgroups on different XCDs that share an A or B tile load its two halves in opposite order, so
+       that an XCD finds its second half in the memory-side cache (get_half_starts, README section 4).
+       With TILE_BLOCK, tiles are handed out in blocks of 16x16 on grids with more than 16 rows of
+       tiles, so that XCDs share tiles there too (get_pids_blocks, README section 4.2).
     """
 
-    pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    if TILE_BLOCK is not None:
+        pid_m, pid_n = get_pids_blocks(N, None, BLOCK_N, NUM_XCDS, GROUP_SIZE_M, TILE_BLOCK)
+    else:
+        pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+    # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
+    # which is the tile's second one for some workgroups (README section 4).
+    m_top, m_bot, n_left, n_right = get_half_starts(
+        pid_m, pid_n, BLOCK_M, BLOCK_N, SPLIT_A, SPLIT_B, SPREAD_STORES=False
+    )
 
     # Half-M global load layout
     gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
@@ -148,10 +162,12 @@ def v9_beyond_hotloop(
     b_base = b_ptr + pid_n * BLOCK_N * stride_bn
 
     # Two sets of offsets: base (even K-steps) and _next (odd K-steps).
-    a_top_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
-    a_bot_offsets = a_top_offsets + BLOCK_M * stride_am // 2
-    b_left_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
-    b_right_offsets = b_left_offsets + BLOCK_N * stride_bn // 2
+    a_offsets = offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak
+    a_top_offsets = a_offsets + m_top * stride_am
+    a_bot_offsets = a_offsets + m_bot * stride_am
+    b_offsets = offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+    b_left_offsets = b_offsets + n_left * stride_bn
+    b_right_offsets = b_offsets + n_right * stride_bn
 
     a_top_offsets_next = a_top_offsets + BLOCK_K * stride_ak
     a_bot_offsets_next = a_bot_offsets + BLOCK_K * stride_ak
@@ -321,20 +337,14 @@ def v9_beyond_hotloop(
         a_base += BLOCK_K * stride_ak * 2
         b_base += BLOCK_K * stride_bk * 2
 
-    ## Epilogue: 4-quadrant stores with natural-pipeline ordering (matches v8).
-    ## v9's contribution lives in the prologue / pid remapping (§3); the epilogue
-    ## is unchanged from v8 because the sub-tile variant produced only ~200 cycles
-    ## of additional savings — within noise relative to the full kernel.
+    ## Epilogue — same as v8, except that each quadrant of C is stored where its halves belong
 
     gStoreLayoutC: gl.constexpr = gl.BlockedLayout([1, 8], [4, 16], [4, 1], [1, 0])
 
     offs_cm = gl.arange(0, BLOCK_M // 2, gl.SliceLayout(1, gStoreLayoutC))
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
-    c_tl_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_tr_offsets = c_tl_offsets + BLOCK_N * stride_cn // 2
-    c_bl_offsets = c_tl_offsets + BLOCK_M * stride_cm // 2
-    c_br_offsets = c_bl_offsets + BLOCK_N * stride_cn // 2
+    c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
     ## Iter iterMax - 2: same 4-region pattern as main loop, no AC
     acc_tl = gl.amd.cdna3.mfma(a_top, b_left, acc_tl, cd_regclass="a")
@@ -368,23 +378,27 @@ def v9_beyond_hotloop(
 
     c_tl = acc_tl.to(a_ptr.dtype.element_ty)
     c_tl = gl.convert_layout(c_tl, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_tl_offsets, stored_value=c_tl)
+    c_tl_base = c_base + (m_top * stride_cm + n_left * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_tl_base, offsets=c_offsets, stored_value=c_tl)
 
     acc_tr = gl.amd.cdna3.mfma(a_top, b_right, acc_tr, cd_regclass="a")
 
     c_bl = acc_bl.to(a_ptr.dtype.element_ty)
     c_bl = gl.convert_layout(c_bl, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_bl_offsets, stored_value=c_bl)
+    c_bl_base = c_base + (m_bot * stride_cm + n_left * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_bl_base, offsets=c_offsets, stored_value=c_bl)
 
     acc_br = gl.amd.cdna3.mfma(a_bot, b_right, acc_br, cd_regclass="a")
 
     c_tr = acc_tr.to(a_ptr.dtype.element_ty)
     c_tr = gl.convert_layout(c_tr, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_tr_offsets, stored_value=c_tr)
+    c_tr_base = c_base + (m_top * stride_cm + n_right * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_tr_base, offsets=c_offsets, stored_value=c_tr)
 
     c_br = acc_br.to(a_ptr.dtype.element_ty)
     c_br = gl.convert_layout(c_br, layout=gStoreLayoutC)
-    gl.amd.cdna3.buffer_store(ptr=c_base, offsets=c_br_offsets, stored_value=c_br)
+    c_br_base = c_base + (m_bot * stride_cm + n_right * stride_cn)
+    gl.amd.cdna3.buffer_store(ptr=c_br_base, offsets=c_offsets, stored_value=c_br)
 
 
 def matmul(a, b, c=None, schedule_hint="mfma-schedule"):
@@ -399,8 +413,12 @@ def matmul(a, b, c=None, schedule_hint="mfma-schedule"):
     GRID_MN = triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N)
     grid = (GRID_MN, 1)
     NUM_XCDS = 8
-    GROUP_SIZE_M = 4
-    v9_beyond_hotloop[grid](
+    # Rows of tiles per group, and which XCDs start on which half of a tile (README sections 3.6 and
+    # 4.3). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
+    GROUP_SIZE_M, SPLIT_A, SPLIT_B = tile_mapping(M, N, BLOCK_M, BLOCK_N)
+    # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.
+    TILE_BLOCK = tile_block(M, N, BLOCK_M, BLOCK_N, GROUP_SIZE_M)
+    v9_cache_reuse[grid](
         a,
         b,
         c,  #
@@ -419,6 +437,9 @@ def matmul(a, b, c=None, schedule_hint="mfma-schedule"):
         GRID_MN=GRID_MN,
         NUM_XCDS=NUM_XCDS,
         GROUP_SIZE_M=GROUP_SIZE_M,
+        TILE_BLOCK=TILE_BLOCK,
+        SPLIT_A=SPLIT_A,
+        SPLIT_B=SPLIT_B,
         num_warps=num_warps,
         schedule_hint=schedule_hint,
     )

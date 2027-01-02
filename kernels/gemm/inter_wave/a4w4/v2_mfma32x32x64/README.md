@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="this version (v2_mfma32x32x64) optimization maturity" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (v1_combineBsc), right = this version (v2_mfma32x32x64). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md).
+**Optimization maturity (rough).** Left = previous (v1_combineBsc), right = this version (v2_mfma32x32x64). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md).
 
 
 ## 1. What changed from v1
@@ -32,6 +32,21 @@ dot_a_layout = gl.DotOperandLayout(..., k_width=16)                            #
   + register base [128,0]` for mdim=32 too, so the B-scale still reads with one `ds_read_b64_tr_b8`
   and a zero-cost register split — **0 `v_perm`, 0 `ds_read_u8`, 0 spills** (v1 has 12 spills).
 
+**The epilogue and the tile mapping are new too.** v2 uses the start halves of
+[`a16w16/v9`](../../../intra_wave/a16w16/v9_cache_reuse/README.md) (§4 there) and the division-free tile mapping
+and quadrant-major epilogue of [`a16w16/v10`](../../../intra_wave/a16w16/v10_beyond_hotloop/README.md) (§3 and §4
+there), which v0 and v1 do not have. On grids of up to 256 tiles the host chooses the mapping from the
+number of tiles (v9 §3.6 and §4.3). Three things are specific to this kernel:
+
+- The accumulator holds other column bits in registers, so the B columns (and the B scale rows) are
+  permuted by swapping bits n4 and n8.
+- The accumulator spans 32 rows per store, so a direct store would write only 32 B per row. A
+  `convert_layout` that compiles to 8 `v_permlane16_swap` per quadrant turns that into 64 B per row.
+  This matters with write-through stores: 32 B pieces cost 25% of the TFLOPS at K=8192.
+- The scales of both B halves are loaded in one copy, so a workgroup that starts on the right half
+  swaps the two 128-row halves in the row offsets. The start halves add two scalar instructions to the
+  hot loop. At M = N = 8192, K = 1024 they add 19% TFLOPS.
+
 ## 2. Why 32×32×64 — the ds co-issue window
 
 See v1 [§3 "scaled MFMA vs the SP bus"](../v1_combineBsc/README.md#3-the-remaining-ds_read-stall--scaled-mfma-vs-the-sp-bus).
@@ -49,24 +64,24 @@ tile reads and keep the MFMA fed.
 
 | kernel | TFLOPS | MFMA eff |
 |---|---|---|
-| v1 | **5036** | 80.7% |
-| v2 | 4906 | **98.1%** |
+| v1 | 5036 | 80.7% |
+| v2 | **5126** | **96.5%** |
 
 MI355X, gfx950, MXFP4, K=32768, Triton `gfx950-tutorial-v3.1`: graph replay of
 back-to-back dispatches over rotating cold input sets (`randn` quantized to MXFP4), a 0.25 s
 warm-up then a 1 s window
 ([`docs/benchmarking.md`](../../../../../docs/benchmarking.md)), the median of three runs at the
 1400 W power cap; per-SIMD loop MFMA efficiency from an ATT trace of the dispatch in the middle of
-the window.
+the window (v2: the median of four traces).
 
-The conflict-free layout removes the ds stall → **95–98% MFMA efficiency** (the matrix core is nearly
+The conflict-free layout removes the ds stall → **~97% MFMA efficiency** (the matrix core is nearly
 saturated *in cycles*), and v2 runs the loop in far fewer cycles than v1. On wall-clock v2 leads v1
-by **+1.5%** at K=8192 (4281 vs 4217), and trails it by 1.6% at K=16384 (4654 vs 4728). At
-K=32768 the two are **level**: v1 is 2.6% ahead in the table (1.2% when repeated), and v2 1.7% ahead
-after 6 s of load. The lead is much smaller than the cycle win, and gone from
-K=16384 on, because the bigger 32×32×64 MFMAs are power-hungrier and at the 1400 W cap the GPU
-**frequency-throttles** harder: v2 runs at 1553 MHz in the window against v1's 1846 MHz at K=8192,
-and at 1376 against 1704 MHz at K=32768. v2 is the only spill-free version of the three.
+by **11%** at K=8192 (4676 vs 4217), 4% at K=16384 (4936 vs 4728) and 2% at K=32768. Most of that
+lead comes from the epilogue, the tile mapping and the start halves: without them, v2 is within 3%
+of v1 at all three. The loop's own lead is much smaller than the cycle win, because the bigger
+32×32×64 MFMAs are power-hungrier and at the 1400 W cap the GPU **frequency-throttles** harder: v2
+runs at 1474 MHz in the window against v1's 1846 MHz at K=8192, and at 1392 against 1704 MHz at
+K=32768. v2 is the only spill-free version of the three.
 
 This is
 the [MFMA-efficiency caveat](../../../../../docs/mfma_efficiency.md) in the extreme: MFMA efficiency is
@@ -79,10 +94,10 @@ The single-dispatch ATT trace (K=16384) shows the near-solid MFMA the wider co-i
 
 ## Conclusion
 
-32×32×64 + a conflict-free, width-matched layout is a genuine **cycle-efficiency** result — 95–98% MFMA
+32×32×64 + a conflict-free, width-matched layout is a genuine **cycle-efficiency** result — ~97% MFMA
 efficiency, and the only spill-free version of the three. On wall-clock the clock throttling takes back
-all of it: v2 leads v1 by only 1.5% at K=8192 and not at all at K ≥ 16384, rather than by the ~20% its
-efficiency gain would suggest.
+most of it: v2 leads v1 by 4% at K=16384 and 2% at K=32768, rather than the ~20% that the efficiency gain
+would suggest. The 11% lead at K=8192 is mostly the shorter epilogue.
 
 ```bash
 # correctness + TFLOPS, docs/benchmarking.md protocol (from this v2_mfma32x32x64 dir)

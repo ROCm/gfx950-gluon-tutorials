@@ -56,7 +56,8 @@ VERSION_MAP = {
     6: "v6_loop_unroll",
     7: "v7_sliceN",
     8: "v8_sliceMN",
-    9: "v9_beyond_hotloop",
+    9: "v9_cache_reuse",
+    10: "v10_beyond_hotloop",
 }
 
 # a4w4 has its own version -> directory map. Each directory's matmul_kernel.py

@@ -40,6 +40,8 @@ Description:
         - computes loop duration = epilogue_clock - loop_clock
   4. Reports per-wave durations, average loop duration,
      and average duration per iteration.
+  5. Reports how many cycles per iteration a wave stalls at the vmcnt waits,
+     at buffer_load and at s_barrier.
 """
 
 import argparse
@@ -52,6 +54,7 @@ from glob import glob
 # MFMA instruction cycle mapping for non-scaled versions
 MFMA_CYCLE_MAP = {
     "v_mfma_f32_16x16x32_f16": 16,
+    "v_mfma_f32_16x16x32_bf16": 16,
     "v_mfma_f32_32x32x16_f16": 32,
     # "v_mfma_f32_4x4x4_f16": 4,
     # "v_mfma_f32_16x16x4_f32": 16,
@@ -66,6 +69,11 @@ MFMA_SCALE_CYCLE_RULES = {
     "v_mfma_scale_f32_32x32x64_f8f6f4": {"cbsz_or_blgp_le_1": 64, "default": 32},
     # Add more scaled MFMA instructions as needed
 }
+
+# Instructions whose in-loop stall cycles are reported. A wait for memory shows up at one of these:
+# at the vmcnt wait if the data is late, at buffer_load if no further load fits in the L1, and at
+# s_barrier in the waves that wait for another wave of the workgroup.
+STALL_KINDS = ("vmcnt", "buffer_load", "s_barrier")
 
 
 def extract_cbsz_blgp(instruction):
@@ -290,6 +298,14 @@ def analyze_code(code_list):
             mfma_count += 1
             total_mfma_cycles += cycles
 
+    # Stall cycles per loop iteration and wave (code.json sums them over all traced waves)
+    stalls = {
+        kind: sum(
+            ins[8] for ins in sorted_code[loop_first_pos : loop_last_pos + 1] if kind in ins[0]
+        )
+        for kind in STALL_KINDS
+    }
+
     return {
         "loop_first_index": indices[loop_first_pos],
         "loop_last_index": indices[loop_last_pos],
@@ -299,6 +315,7 @@ def analyze_code(code_list):
         "loop_hitcount": loop_hit,
         "epilogue_hitcount": epilogue_hit,
         "num_iterations": num_iterations,
+        "stall_cycles_per_iteration": {k: round(v / loop_hit, 1) for k, v in stalls.items()},
     }
 
 

@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="v2_async_copy optimization maturity (current)" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (`v1_buffer_load`), right = this version (`v2_async_copy`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
+**Optimization maturity (rough).** Left = previous (`v1_buffer_load`), right = this version (`v2_async_copy`). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
 
 
 This version uses async copy (also known as direct-to-LDS) to load data directly from global memory into LDS, bypassing registers entirely.

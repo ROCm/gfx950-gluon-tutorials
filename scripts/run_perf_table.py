@@ -74,7 +74,8 @@ VERSION_MAP = {
     6: "v6_loop_unroll",
     7: "v7_sliceN",
     8: "v8_sliceMN",
-    9: "v9_beyond_hotloop",
+    9: "v9_cache_reuse",
+    10: "v10_beyond_hotloop",
 }
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,9 +106,9 @@ CONFIGS = {
 # Pass --allow-unreported to bypass the gate (e.g. for development).
 REPORTED_COMBINATIONS = {
     "a16w16": {
-        "base": {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
-        "llir": {5, 6, 7, 8, 9},
-        "llir+amdgcnas": {7, 8, 9},
+        "base": {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+        "llir": {5, 6, 7, 8, 9, 10},
+        "llir+amdgcnas": {7, 8, 9, 10},
     },
     "a8w8": {
         "base": {None},

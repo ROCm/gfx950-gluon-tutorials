@@ -14,7 +14,7 @@ Most welcome:
 
 Discuss before submitting:
 
-- **New kernel versions** beyond v0–v9 — open an issue first to align on whether the new version fits the existing narrative arc
+- **New kernel versions** beyond v0–v10 — open an issue first to align on whether the new version fits the existing narrative arc
 - **Refactors** that touch multiple kernel versions at once
 - **New data types** or new kernel families (FA, MoE, etc.) — likely belong in a separate repository
 
