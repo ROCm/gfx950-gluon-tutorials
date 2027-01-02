@@ -4,7 +4,7 @@
   <img src="images/maturity_radar.png" alt="v0_sliceN optimization maturity" width="300">
 </p>
 
-**Optimization maturity (rough).** Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../../a16w16/v0_naive/README.md); the polygon vs the dashed "optimal" envelope shows how mature this kernel is.
+**Optimization maturity (rough).** Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../../a16w16/v0_naive/README.md); the polygon vs the dashed "optimal" envelope shows how mature this kernel is.
 
 
 This kernel implements a high-performance MXFP4 (e2m1) GEMM targeting AMD MI350/355 GPUs (gfx950). The **tile pipeline** is unchanged from [a16w16](../../a16w16/) and [a8w8](../../a8w8/) — same double-buffered async copy, 3-stage pipeline, N-slicing, loop unrolling by 2, MFMA scheduler, and amdgcnas. What's new is a **separate scale pipeline**: per-group 8-bit scales require a GR → LW → LR round-trip through LDS for layout conversion, with its own register buffering and scheduling considerations. Read the rest of this README with the tile pipeline as inherited background; the new material — scale layouts (§2.2–§2.4), `ds_read_tr` (§2.5), and scale-pipeline scheduling (§3.5–§3.6) — is where the real work of this kernel lives.
@@ -133,7 +133,7 @@ A deeper technical talk on `ds_read_tr` is planned as a follow-up appendix after
 
 <br clear="right">
 
-The tiling design uses **N-slicing only** — equivalent to the `a16w16/v7_sliceN` design rather than the M+N slicing now used by `a16w16/v8_sliceMN`, `a16w16/v10_beyond_hotloop`, and `a8w8`. The B matrix is split along N into left and right halves (B_l, B_r), and A is shared across both. Each iteration computes `C_left += A * B_l` (DOT_left) and `C_right += A * B_r` (DOT_right). For scales, we apply the same slicing — B_sc is split into B_sc_l and B_sc_r, while A_sc is shared. (Migrating a4w4 to M+N slicing would require redesigning the scale pipeline, which is closely tied to the current four-region cadence; the gain is small enough that this hasn't been done.)
+The tiling design uses **N-slicing only** — equivalent to the `a16w16/v7_sliceN` design rather than the M+N slicing now used by `a16w16/v8_sliceMN`, the later a16w16 versions, and `a8w8`. The B matrix is split along N into left and right halves (B_l, B_r), and A is shared across both. Each iteration computes `C_left += A * B_l` (DOT_left) and `C_right += A * B_r` (DOT_right). For scales, we apply the same slicing — B_sc is split into B_sc_l and B_sc_r, while A_sc is shared. (Migrating a4w4 to M+N slicing would require redesigning the scale pipeline, which is closely tied to the current four-region cadence; the gain is small enough that this hasn't been done.)
 
 ### 3.1 3-stage pipeline
 
@@ -149,7 +149,7 @@ Data is prefetched 2 iterations ahead: while regions 0–1 compute iteration `i`
 
 ### 3.2 Detailed pipeline
 
-The pipeline design for tiles uses double-buffered async copy with loop unrolling by 2, the same general pattern as `a16w16/v8_sliceMN`, `a16w16/v10_beyond_hotloop`, and `a8w8` (with the caveat above that a4w4 stops at N-slicing rather than M+N slicing). This section focuses on the pipeline design for **scales**, which is the new element in the MXFP4 kernel.
+The pipeline design for tiles uses double-buffered async copy with loop unrolling by 2, the same general pattern as `a16w16/v8_sliceMN`, the later a16w16 versions, and `a8w8` (with the caveat above that a4w4 stops at N-slicing rather than M+N slicing). This section focuses on the pipeline design for **scales**, which is the new element in the MXFP4 kernel.
 
 The kernel uses loop unrolling by 2 with 4 regions per unrolled iteration:
 

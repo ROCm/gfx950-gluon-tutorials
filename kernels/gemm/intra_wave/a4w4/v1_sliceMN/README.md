@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="v1_sliceMN optimization maturity (current)" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (`v0_sliceN`), right = this version (`v1_sliceMN`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../../a16w16/v0_naive/README.md).
+**Optimization maturity (rough).** Left = previous (`v0_sliceN`), right = this version (`v1_sliceMN`). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../../a16w16/v0_naive/README.md).
 
 
 `v1_sliceMN` is a refined MXFP4 kernel that makes **two independent changes on
@@ -62,13 +62,13 @@ symmetric kernel with a more balanced `buffer_load` distribution across the
 four quadrants, which — as the a16w16 series shows — is more effective at large
 K (less per-quadrant register pressure).
 
-### 1.3 The epilogue and tile mapping of a16w16 v9
+### 1.3 The tile mapping and epilogue of a16w16 v9 and v10
 
-The kernel also takes the changes of
-[a16w16/v10_beyond_hotloop](../../a16w16/v10_beyond_hotloop/README.md) outside the loop: the
-division-free tile mapping (§3 there), the start halves (§6 there: XCDs that share a tile load its
-two halves in opposite order), and the quadrant-major epilogue that stores C write-through, straight
-from the MFMA registers (§4 there). Three things differ from FP16:
+From [a16w16/v9_cache_reuse](../../a16w16/v9_cache_reuse/README.md) the kernel takes the start halves
+(§4 there: XCDs that share a tile load its two halves in opposite order). From
+[a16w16/v10_beyond_hotloop](../../a16w16/v10_beyond_hotloop/README.md) it takes the division-free
+tile mapping (§3 there) and the quadrant-major epilogue that stores C write-through, straight from
+the MFMA registers (§4 there). Three things differ from FP16:
 
 - **The B scale rows are permuted like the B columns.** The scales are contiguous along N and load
   straight into LDS, 4 bytes per lane, so the permutation has to keep runs of 4 rows. It is written

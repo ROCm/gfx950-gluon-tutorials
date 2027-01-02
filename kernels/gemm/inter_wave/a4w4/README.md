@@ -21,8 +21,8 @@ kernel versions, and the measured performance.
 > (4936 vs 4728) and 2% at K=32768. v2 runs its loop at ~97% MFMA efficiency against v1's ~80%, but its
 > denser MFMA stream draws more power, so at the 1400 W cap the GPU runs it at a lower clock (1392 vs
 > 1704 MHz in the window at K=32768), which takes most of the margin back. Only v2 has the start
-> halves and the shorter epilogue of
-> [`a16w16/v9` §4 and §6](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#4-a-shorter-epilogue); the
+> halves of [`a16w16/v9` §4](../../intra_wave/a16w16/v9_cache_reuse/README.md#4-reuse-across-xcds-start-on-different-halves)
+> and the shorter epilogue of [`a16w16/v10` §4](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#4-a-shorter-epilogue); the
 > epilogue matters most at small K. `bench.py` defaults to v2 (`--version 2`).
 
 **v2** ([`v2_mfma32x32x64`](v2_mfma32x32x64/README.md)) widens the MFMA **16×16×128 → 32×32×64**

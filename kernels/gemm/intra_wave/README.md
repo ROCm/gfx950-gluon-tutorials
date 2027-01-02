@@ -3,7 +3,7 @@
 The **4-wave** route: one wave per SIMD, where Triton's MFMA scheduler and the
 amdgcnas post-assembly peephole interleave MFMA instructions with memory operations, and the
 kernels pin their MFMA accumulators to AGPRs. This is the tutorial's main teaching arc — the FP16 `a16w16`
-optimization journey (v0 → v9) and its BF8 (`a8w8`) and MXFP4 (`a4w4`) applications.
+optimization journey (v0 → v10) and its BF8 (`a8w8`) and MXFP4 (`a4w4`) applications.
 
 > See the [GEMM family README](../README.md) for the directory map, the full version
 > catalog, the 4-wave-vs-8-wave performance summary, and the ROCm requirement.
@@ -20,7 +20,7 @@ applications.
 
 ### 2.1 Triton Build, the MFMA Scheduler and the amdgcnas Plugin
 
-The MFMA scheduler is part of the pinned Triton since `gfx950-tutorial-v3.0` ([triton-lang/triton#12209](https://github.com/triton-lang/triton/pull/12209), `third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp`): a kernel opts in by passing `schedule_hint="mfma-schedule"` to its launch, which a16w16 v5–v9, a8w8 and a4w4 do themselves (`matmul()` in each `matmul_kernel.py`). Until `v2.3` the same pass was the `llirSched` plugin in this repo, which is where the `llir` config name comes from. amdgcnas still ships as an **out-of-tree plugin** — [`plugins/amdgcnas/`](../../../plugins/amdgcnas/README.md), a pure-Python post-assembly hook. The kernels themselves keep their MFMA accumulators in AGPRs from a16w16 v7 on (and in a8w8 and a4w4), through Gluon's per-call `cd_regclass="a"` option — not a plugin, see [a16w16 v7 §4.3](a16w16/v7_sliceN/README.md#43-pinning-the-accumulators-cd_regclass). The scheduler, amdgcnas and the pins are all essential for the kernels' performance; see the component table below.
+The MFMA scheduler is part of the pinned Triton since `gfx950-tutorial-v3.0` ([triton-lang/triton#12209](https://github.com/triton-lang/triton/pull/12209), `third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp`): a kernel opts in by passing `schedule_hint="mfma-schedule"` to its launch, which a16w16 v5–v10, a8w8 and a4w4 do themselves (`matmul()` in each `matmul_kernel.py`). Until `v2.3` the same pass was the `llirSched` plugin in this repo, which is where the `llir` config name comes from. amdgcnas still ships as an **out-of-tree plugin** — [`plugins/amdgcnas/`](../../../plugins/amdgcnas/README.md), a pure-Python post-assembly hook. The kernels themselves keep their MFMA accumulators in AGPRs from a16w16 v7 on (and in a8w8 and a4w4), through Gluon's per-call `cd_regclass="a"` option — not a plugin, see [a16w16 v7 §4.3](a16w16/v7_sliceN/README.md#43-pinning-the-accumulators-cd_regclass). The scheduler, amdgcnas and the pins are all essential for the kernels' performance; see the component table below.
 
 **Build.** Build Triton from the [`gfx950-tutorial-v3.1`](https://github.com/triton-lang/triton/releases/tag/gfx950-tutorial-v3.1) annotated tag on `triton-lang/triton`. The GEMM kernels need nothing beyond a plain build; `TRITON_EXT_ENABLED=1` (default symbol visibility) is for the attention kernels, whose llirSched plugin resolves LLVM symbols from `libtriton` at load time, so one build serves both:
 
@@ -64,12 +64,12 @@ The MFMA scheduler, the `cd_regclass` pins, and `amdgcnas` are the minimum tools
 **Relative contributions.** All four kernels below carry the pins in every config, so the split
 is between the scheduler and amdgcnas (TFLOPS and MFMA efficiency; a16w16 at K=8192, a8w8 at
 K=16384, a4w4 at K=32768; MFMA efficiency from an ATT trace of the dispatch in the middle of the
-timed window, the median of four traces for a16w16 v9, a8w8 and a4w4 v1 with `llir+amdgcnas`):
+timed window, the median of four traces for a16w16 v10, a8w8 and a4w4 v1 with `llir+amdgcnas`):
 
 | kernel | `base` | `llir` | `llir+amdgcnas` |
 |---|---|---|---|
 | a16w16 v7 | 1154 TFLOPS, 56.0% | 1475, 91.6% | 1476, 93.3% |
-| a16w16 v9 | 1280, 71.6% | 1513, 93.9% | 1528, 96.4% |
+| a16w16 v10 | 1280, 71.6% | 1513, 93.9% | 1528, 96.4% |
 | a8w8      | 2880, 71.2% | 3196, 93.3% | 3294, 97.1% |
 | a4w4 v1   | 4707, 64.9% | 5442, 83.0% | 5618, 91.3% |
 
@@ -147,7 +147,7 @@ python ../../../scripts/run_perf_table.py --kernel a16w16 --versions 8 --configs
 
 ## 3. FP16: The Optimization Journey
 
-The [a16w16/](a16w16/) directory documents a step-by-step optimization journey from a naive 542 TFLOPS baseline to a near-optimal 1528 TFLOPS implementation—a **~2.8× improvement** through 10 versions (v0–v9).
+The [a16w16/](a16w16/) directory documents a step-by-step optimization journey from a naive 542 TFLOPS baseline to a near-optimal 1528 TFLOPS implementation—a **~2.8× improvement** through 11 versions (v0–v10).
 
 **Start here** to learn how to write high-performance Gluon kernels. Then proceed to [a8w8/](a8w8/) and [a4w4/](a4w4/) in that order.
 

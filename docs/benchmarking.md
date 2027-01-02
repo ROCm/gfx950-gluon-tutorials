@@ -9,7 +9,7 @@ GEMM and attention kernels well below its maximum. On MI355X:
 
 How fast a kernel runs therefore depends on how it is measured: the gaps between dispatches, the
 cache state, the time since the load started, the input data and anything else running alongside
-change the power state, and with it the kernel's speed. On one MI355X the same GEMM (a16w16 v9) reads
+change the power state, and with it the kernel's speed. On one MI355X the same GEMM (a16w16 v10) reads
 1,399 TFLOPS timed call by call, 1,482 with serialized dispatches and 1,516 back to back (§5).
 
 Every `bench.py` measures time the same way, with
@@ -144,7 +144,7 @@ effective clock sat 3-24% below it. The "current" fields of the same table (`Soc
 measured at ~100 ms, so they do not give a window's average; the accumulators do.
 
 `PptResidencyAcc` counts the ticks in which the power limiter (PPT) was active. Read it together with
-the power. A power-bound kernel shows 100% at the cap (a16w16 v9: 1400 W). The attention kernels show
+the power. A power-bound kernel shows 100% at the cap (a16w16 v10: 1400 W). The attention kernels show
 about 30-40% (tuned builds) and 70% (stock builds) at 1300-1340 W, below the cap; the table does not
 show what else holds their clock.
 
@@ -169,14 +169,14 @@ the same data on a linear and a logarithmic axis, and adds the cycles per dispat
 dot per dispatch, and dispatches come at a steady ~5 per ms, so on the logarithmic axis the later
 states hold far more dots: 6 in state 1, ~200 in state 3, ~5,600 in the window.
 
-![Dispatch time, GFX clock and socket power of a16w16 v9 over the first 2 s from an idle GPU, with six states marked](images/timeline_a16w16_v9.png)
+![Dispatch time, GFX clock and socket power of a16w16 v10 over the first 2 s from an idle GPU, with six states marked](images/timeline_a16w16_v10.png)
 
-| # | After the first dispatch | What happens (a16w16 v9, 4096x4096x8192 fp16) | Kernel time (settled level: 178.3 us) |
+| # | After the first dispatch | What happens (a16w16 v10, 4096x4096x8192 fp16) | Kernel time (settled level: 178.3 us) |
 |---|---|---|---|
 | 1 | 0 to ~1 ms | idle point: the firmware's clock limit is still the idle 2.4 GHz | 186-189 us, ~5% above the settled level |
 | 2 | ~1 to ~10 ms | the dip: the firmware cuts the clock limit to ~1.4 GHz, the clock falls to ~1.1 GHz and the power to ~900 W, well below the cap | up to 44% slower (257 us at ~3 ms; 43-47% in three runs) |
 | 3 | 10 to 50 ms | recovery: the firmware raises the limit again, and the clock rises to ~1.6 GHz and the power to the cap | from ~9% slower at 10-20 ms to 1-2% at 30-50 ms |
-| 4 | 50 to 250 ms | nearly settled: from 0.1 s on, every headline kernel is within ~1% of its level in the window, except the inter-wave a4w4 v2 GEMM (1-2% slower) | v9 within 1% from 50 ms on; **not measured: the warm-up** |
+| 4 | 50 to 250 ms | nearly settled: from 0.1 s on, every headline kernel is within ~1% of its level in the window, except the inter-wave a4w4 v2 GEMM (1-2% slower) | v10 within 1% from 50 ms on; **not measured: the warm-up** |
 | 5 | 0.25 to 1.25 s | settled: power at the cap | **the measurement window**: within 0.6% of the level at 1.5-2 s for the published headline kernels, except the inter-wave a4w4 v2 GEMM (1.1%) |
 | 6 | 1.25 to 2 s | the rest of the timeline run | the settled level (dashed line): the median of the run's last 0.5 s |
 
@@ -188,7 +188,7 @@ and driver the margin was needed: a few kernels ran fast at first and then stepp
 level (the tuned attention kernels by 6-8% until ~0.2 s, the inter-wave a4w4 v2 GEMM by 3-5% until
 ~0.25 s), so a window from 50 ms would have read them up to 6% fast. It lasts 1 s because a kernel seldom
 runs back to back for longer than that in a real workload. Past the figure, over 1 to 60 s, the
-board warms and v9 slows by ~0.6% at this shape (0.2% at K=4096); the window leaves that out.
+board warms and v10 slows by ~0.6% at this shape (0.2% at K=4096); the window leaves that out.
 
 Idle time also matters: gaps of a few milliseconds between dispatches return the GPU to its idle
 point, and every burst then goes through states 1 to 3 again.
@@ -225,7 +225,7 @@ window (`graph_timer.att_dispatch`). Dispatch 15 ran at 1.1-1.3 GHz, because the
 draws in its first 2 ms makes the firmware cut the clock limit to ~1.45 GHz. In the window it runs
 at ~1.65 GHz, and that matters for the cycle counts: memory latency is fixed in nanoseconds (the
 memory and fabric clocks have one level each), so at the higher clock more of it shows up as
-stall cycles. For a16w16 v9 the in-loop MFMA efficiency is ~98% at dispatch 15 and 95-97% in the
+stall cycles. For a16w16 v10 the in-loop MFMA efficiency is ~98% at dispatch 15 and 95-97% in the
 window, with inputs read from memory; with inputs that stay in the 256 MiB cache it stays ~98% at
 any clock.
 
@@ -243,7 +243,7 @@ can give a slightly different efficiency.
   efficiency from ATT on a dispatch in the middle of the same timed run's window, VGPRs and
   spills, per config. `--rocprof` adds a second
   timing run under `rocprofv3 --kernel-trace` (no serialization) whose mean kernel duration over
-  the window cross-checks the event time (they agreed within 0.1% for v9 and FA). Each run compiles
+  the window cross-checks the event time (they agreed within 0.1% for a16w16 and FA). Each run compiles
   into a private Triton cache; the user's cache is never deleted.
 * [`scripts/run_timeline.py`](../scripts/run_timeline.py): timeline mode (§4). `run` wraps one
   `bench.py --timeline` in `rocprofv3 --kernel-trace` and writes each dispatch's start, duration

@@ -7,10 +7,22 @@
 **Optimization maturity.** Every dimension starts at the floor (score 1 of 5): this naive
 baseline hides no latency, uses no codegen tricks, and does no scheduling or locality work.
 Each later version pushes one or more axes outward toward the dashed "optimal" envelope. The
-six axes are **codegen** (optimal instruction count / choice), **global latency** (no
-`s_waitcnt vmcnt` stalls), **LDS latency** (no `s_waitcnt lgkmcnt` stalls), **LDS bank
-conflict** (conflict-free `ds_read` / `ds_write`), **scheduling** (MFMA interleaved with
-non-MFMA on the SIMD), and **L2 locality** (nearby / same tiles land on the same XCD).
+seven axes are:
+
+- **Codegen**: optimal instruction count and choice.
+- **Global prefetch**: the latency of global loads is hidden behind compute (no `s_waitcnt vmcnt`
+  stalls).
+- **LDS prefetch**: the latency of LDS reads is hidden behind compute (no `s_waitcnt lgkmcnt`
+  stalls).
+- **LDS bank conflict**: `ds_read` / `ds_write` are conflict-free.
+- **Scheduling**: MFMA interleaved with non-MFMA on the SIMD.
+- **Cache reuse**: global loads are served by a cache, the L2 or the memory-side cache, instead of
+  HBM.
+- **Outside the loop**: the prologue and the epilogue are short, and the C stores use all of the
+  memory.
+
+The two prefetch axes hide a latency that stays the same. Cache reuse makes the latency itself
+shorter.
 
 This is the very first GEMM kernel in the FP16 optimization journey.
 

@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="this version (v2_mfma32x32x64) optimization maturity" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (v1_combineBsc), right = this version (v2_mfma32x32x64). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md).
+**Optimization maturity (rough).** Left = previous (v1_combineBsc), right = this version (v2_mfma32x32x64). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md).
 
 
 ## 1. What changed from v1
@@ -32,10 +32,11 @@ dot_a_layout = gl.DotOperandLayout(..., k_width=16)                            #
   + register base [128,0]` for mdim=32 too, so the B-scale still reads with one `ds_read_b64_tr_b8`
   and a zero-cost register split — **0 `v_perm`, 0 `ds_read_u8`, 0 spills** (v1 has 12 spills).
 
-**The epilogue and the tile mapping are new too.** v2 uses the division-free tile mapping, the start
-halves and the quadrant-major epilogue of [`a16w16/v9`](../../../intra_wave/a16w16/v10_beyond_hotloop/README.md)
-(§3, §6 and §4 there), which v0 and v1 do not have. On grids of up to 256 tiles the host chooses the
-mapping from the number of tiles (§5.6 and §6.5 there). Three things are specific to this kernel:
+**The epilogue and the tile mapping are new too.** v2 uses the start halves of
+[`a16w16/v9`](../../../intra_wave/a16w16/v9_cache_reuse/README.md) (§4 there) and the division-free tile mapping
+and quadrant-major epilogue of [`a16w16/v10`](../../../intra_wave/a16w16/v10_beyond_hotloop/README.md) (§3 and §4
+there), which v0 and v1 do not have. On grids of up to 256 tiles the host chooses the mapping from the
+number of tiles (v9 §3.6 and §4.3). Three things are specific to this kernel:
 
 - The accumulator holds other column bits in registers, so the B columns (and the B scale rows) are
   permuted by swapping bits n4 and n8.

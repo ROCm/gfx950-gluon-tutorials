@@ -5,13 +5,13 @@ this repository's gfx950 kernels:
 
 | | kernel | ported from |
 |---|---|---|
-| [`intra_wave/`](intra_wave/) | 4 warps/CTA, 1 wave/SIMD, compiler-interleaved | [`../intra_wave/a16w16/v10_beyond_hotloop`](../intra_wave/a16w16/v10_beyond_hotloop/) |
+| [`intra_wave/`](intra_wave/) | 4 warps/CTA, 1 wave/SIMD, compiler-interleaved | [`../intra_wave/a16w16/v9_cache_reuse`](../intra_wave/a16w16/v9_cache_reuse/) |
 | [`inter_wave/`](inter_wave/) | 8 warps/CTA, 2 waves/SIMD, `warp_pipeline_stage` | [`../inter_wave/a16w16`](../inter_wave/a16w16/) |
 
 > [!NOTE]
 > These target **gfx942 (CDNA3)**, not the gfx950 (CDNA4) part the rest of the
 > repository is written for. They are a separate port, not another version in
-> the `v0 -> v9` arc: CDNA3's direct global-to-LDS load moves only 4 bytes per lane,
+> the `v0 -> v10` arc: CDNA3's direct global-to-LDS load moves only 4 bytes per lane,
 > so the kernels stage through registers instead, and CDNA3 has half the LDS. §4
 > below is about what those two facts change.
 

@@ -31,7 +31,7 @@ accumulators to AGPRs (cd_regclass) in every config; v0-v6 are unpinned.
 Data: one MI355X at its 1400 W power cap, Triton gfx950-tutorial-v3.1, 4096x4096x8192, FP16,
 timed with graph replay (0.25 s warm-up, then a 1 s window; docs/benchmarking.md), median of
 three runs; MFMA efficiency from ATT on the dispatch in the middle of the window. Collected with:
-    python scripts/run_perf_table.py --kernel a16w16 --versions 0 1 2 3 4 5 6 7 8 9 \
+    python scripts/run_perf_table.py --kernel a16w16 --versions 0 1 2 3 4 5 6 7 8 9 10 \
         --K 8192 --dtype fp16
 
 Run:  python scripts/gen_performance_chart.py
@@ -68,9 +68,12 @@ DATA = [
     (8, "base", 1241, 69.87),
     (8, "llir", 1476, 91.27),
     (8, "llir+amdgcnas", 1485, 93.75),
-    (9, "base", 1280, 71.61),
-    (9, "llir", 1513, 93.86),
-    (9, "llir+amdgcnas", 1528, 96.44),
+    (9, "base", 1269, 71.73),
+    (9, "llir", 1497, 93.68),
+    (9, "llir+amdgcnas", 1521, 96.21),
+    (10, "base", 1280, 71.61),
+    (10, "llir", 1513, 93.86),
+    (10, "llir+amdgcnas", 1528, 96.44),
 ]
 
 x = list(range(len(DATA)))

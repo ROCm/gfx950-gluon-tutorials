@@ -38,7 +38,7 @@ def _unpermute_n(x, layout: gl.constexpr):
 
 @gluon.jit
 def _tau(n):
-    """The B-column permutation tau of a16w16/v9: bits (n64 n16 n8 n4 n32 n2 n1) of n. Written with
+    """The B-column permutation tau of a16w16/v10: bits (n64 n16 n8 n4 n32 n2 n1) of n. Written with
     divisions on n // 4 rather than bit operations so the compiler can see that runs of 4 consecutive
     n stay contiguous: the B scales are N-contiguous in memory and are loaded 4 bytes per lane."""
     g = n // 4
@@ -138,7 +138,7 @@ def v1_sliceMN(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (a16w16/v9 README section 6).
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 4).
     m_top, m_bot, n_left, n_right = get_half_starts(
         pid_m, pid_n, BLOCK_M, BLOCK_N, SPLIT_A, SPLIT_B
     )
@@ -326,7 +326,7 @@ def v1_sliceMN(
 
     offs_bn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(1, gLoadLayoutB))
     # B rows (C columns) in the order tau(n) = bits (n64 n16 n8 n4 n32 n2 n1) of n, as in
-    # a16w16/v9; the B scales below use the same order.
+    # a16w16/v10; the B scales below use the same order.
     offs_bn = _tau(offs_bn)
     offs_bk = gl.arange(0, BLOCK_K // 2, gl.SliceLayout(0, gLoadLayoutB))
     b_offsets = offs_bn[:, None] * stride_bn + offs_bk[None, :] * stride_bk
@@ -648,7 +648,7 @@ def v1_sliceMN(
     # v_accvgpr_mov.
     c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
-    # Iterations iterMax - 2 and iterMax - 1, quadrant-major (a16w16/v9 README section 4): each
+    # Iterations iterMax - 2 and iterMax - 1, quadrant-major (a16w16/v10 README section 4): each
     # quadrant runs both K steps and is stored before the next quadrant starts, so the stores overlap
     # the remaining MFMAs. The last K step's MFMAs write VGPRs (cd_regclass="v"); C is stored
     # write-through (".wt").
@@ -724,8 +724,8 @@ def matmul(a, b, a_scales, b_scales, schedule_hint="mfma-schedule", c=None):
     GRID_MN = triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N)
     grid = (GRID_MN, 1)
     NUM_XCDS = 8
-    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 5.6
-    # and 6.1). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
+    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 3.6
+    # and 4.3). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
     GROUP_SIZE_M, SPLIT_A, SPLIT_B = tile_mapping(M, N, BLOCK_M, BLOCK_N)
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
     # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.

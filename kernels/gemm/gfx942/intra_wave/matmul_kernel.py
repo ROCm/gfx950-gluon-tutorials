@@ -25,7 +25,7 @@
 """
 a16w16 intra-wave (4-wave) FP16/BF16 GEMM for gfx942 / MI300X (CDNA3).
 
-Port of the gfx950 tutorial's `intra_wave/a16w16/v10_beyond_hotloop`: same 2x2
+Port of the gfx950 tutorial's `intra_wave/a16w16/v9_cache_reuse`: same 2x2
 quadrant slicing of the 256x256 output tile, same B_left -> A_top -> A_bot ->
 B_right region order, same XCD-aware PID remap + GROUP_SIZE_M swizzle.
 

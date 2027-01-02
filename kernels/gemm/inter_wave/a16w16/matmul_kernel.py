@@ -12,7 +12,7 @@ BLOCK 256x256x64. The C tile is sliced into 4x [128x128] quadrants
 allocation (smemA_top/bot, smemB_left/right) -- so the membar disambiguates the
 LR/GR buffers and non-relaxed smem.load() carries no extra barrier. K loop is
 unrolled 2x. This file is STEP 1: the sliceMN structure + 8-wave layouts copied
-from a16w16/v9 (with the warp dim extended 4->8), validated for correctness
+from a16w16/v10 (with the warp dim extended 4->8), validated for correctness
 before the warp_pipeline_stage wrapping is added.
 """
 
@@ -100,12 +100,12 @@ def a16w16_kernel(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (a16w16/v9 README section 6).
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 4).
     m_top, m_bot, n_left, n_right = get_half_starts(
         pid_m, pid_n, BLOCK_M, BLOCK_N, SPLIT_A, SPLIT_B
     )
 
-    # ---- 8-wave global-load layouts (v9 4-wave + 1 extra warp dim) ----
+    # ---- 8-wave global-load layouts (v10 4-wave + 1 extra warp dim) ----
     # A half-M tile [BLOCK_M//2, BLOCK_K] = [128, 64]; warps tile M (3 bits = 8 warps).
     gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
         reg_bases=[[0, 1], [0, 2], [0, 4], [8, 0]],
@@ -123,7 +123,7 @@ def a16w16_kernel(
         shape=[BLOCK_K, BLOCK_N // 2],
     )
 
-    # ---- padded shared layouts (storage pattern; warp-independent, reused from v9) ----
+    # ---- padded shared layouts (storage pattern; warp-independent, reused from v10) ----
     sharedLayoutA: gl.constexpr = gl.PaddedSharedLayout(
         [[512, 16]],
         [
@@ -336,7 +336,7 @@ def a16w16_kernel(
     c_tr_base = c_base + m_top * stride_cm + n_right * stride_cn
     c_br_base = c_base + m_bot * stride_cm + n_right * stride_cn
 
-    # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v9 README section 4): each quadrant
+    # Iterations iterMax-2 and iterMax-1, quadrant-major (a16w16/v10 README section 4): each quadrant
     # runs both K steps and is stored before the next quadrant starts, so the stores overlap the
     # remaining MFMAs. Order tl, tr, bl, br. C is stored write-through (".wt").
     l_idx = (iterMax - 2) % 2
@@ -383,8 +383,8 @@ def matmul_kernel_only(a: torch.Tensor, b_t: torch.Tensor, c: torch.Tensor) -> t
     grid_m = triton.cdiv(M, BLOCK_M)
     grid_n = triton.cdiv(N, BLOCK_N)
     GRID_MN = grid_m * grid_n
-    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 5.6
-    # and 6.1). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
+    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 3.6
+    # and 4.3). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
     GROUP_SIZE_M, SPLIT_A, SPLIT_B = tile_mapping(M, N, BLOCK_M, BLOCK_N)
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
     # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.

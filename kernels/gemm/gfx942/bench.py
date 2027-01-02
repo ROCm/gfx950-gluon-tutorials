@@ -276,7 +276,7 @@ def run_bench(mods, dtypes, sizes, reps, with_torch, show_clock, protocol, n_set
 
 
 def run_sweep_gm(mods, dtype, sizes, gms, reps, protocol, n_sets, result_json):
-    """Sweep GROUP_SIZE_M against the v10_beyond_hotloop model: each XCD gets
+    """Sweep GROUP_SIZE_M against the v9_cache_reuse model: each XCD gets
     P = GRID_MN / NUM_XCDS workgroups laid out GM x ceil(P/GM), so it reads GM
     row-strips of A and ceil(P/GM) column-strips of B -- minimise
     f(GM) = GM + ceil(P/GM)."""

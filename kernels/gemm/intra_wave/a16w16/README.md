@@ -24,7 +24,8 @@ a16w16/
 ├── v6_loop_unroll/       # Loop unrolling to eliminate copy overhead
 ├── v7_sliceN/            # N-slicing for register pressure reduction
 ├── v8_sliceMN/           # M+N slicing, buffer load throughput analysis
-└── v10_beyond_hotloop/    # Outside the loop: L2 locality, prologue, epilogue, start halves
+├── v9_cache_reuse/       # More loads from the L2 and the memory-side cache
+└── v10_beyond_hotloop/   # Outside the loop: prologue, epilogue, C stores
 ```
 
 ## 2. How to Run
@@ -35,7 +36,7 @@ From the `a16w16` directory:
 python bench.py --version 10 --K 8192 --dtype fp16
 ```
 
-This runs correctness checks against `torch.matmul` and reports TFLOPS measured with the tutorial's timing protocol ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)). Use `--version` to select a kernel version (0–9).
+This runs correctness checks against `torch.matmul` and reports TFLOPS measured with the tutorial's timing protocol ([`docs/benchmarking.md`](../../../../docs/benchmarking.md)). Use `--version` to select a kernel version (0–10).
 
 ## 3. The Optimization Journey
 
@@ -52,7 +53,8 @@ This section tells the story of how we transformed a 542 TFLOPS naive kernel int
 | v6 | loop_unroll | Codegen | Eliminate copy overhead, DIDT/PIT analysis |
 | v7 | sliceN | Register pressure | N-slicing, accumulators pinned to AGPRs (`cd_regclass`) |
 | v8 | sliceMN | Register pressure, throughput | M+N slicing, buffer load TCP stall analysis |
-| v9 | beyond_hotloop | L2 locality, prologue, epilogue, memory traffic | XCD-aware PID remapping with GROUP_SIZE_M, tile mapping without a division, C stored straight from the MFMA registers, XCDs that share a tile start on different halves |
+| v9 | cache_reuse | Cache reuse | XCD-aware PID remapping with GROUP_SIZE_M, XCDs that share a tile start on different halves |
+| v10 | beyond_hotloop | Prologue, epilogue, C stores | Tile mapping without a division, C stored straight from the MFMA registers, C stores spread over the memory |
 
 ### Act I: Getting the Basics Right (v0–v3)
 
@@ -82,15 +84,25 @@ The last gap is scattered SALU instructions at iteration boundaries. **amdgcnas*
 
 **v8 — Slicing Both Dimensions.** v7 sliced only N. v8 also slices M, splitting A into two 128-row halves. Register pressure drops further to 384, and each K-step now has four regions instead of two. This restructuring has two benefits: the **copy problem from v5 disappears** naturally (the four-region load order eliminates overlapping live ranges without unrolling), and the **buffer loads are spread out** (v7 clusters 16 buffer loads in ~1000 cycles; v8 distributes them across ~1500 cycles of MFMA, giving HBM more time to respond).
 
-### Act IV: Beyond the Loop (v9)
+### Act IV: Faster Loads (v9)
 
-**v9 — Outside the Loop.** With ~95% MFMA efficiency, where does the remaining performance come from? The answer lies outside the hot loop: in **L2 cache locality**, and in the work each workgroup does before and after the loop.
+**v9 — More From Cache, Less From HBM.** All versions up to v8 hide the latency of their loads behind compute. The latency itself stays the same, and at large K there is too much of it to hide: at K=16384 v8's loop waits for memory. v9 makes the loads shorter, by letting more of them find their data in a cache. It changes only which tile a workgroup computes and which half of that tile comes first.
 
-**The L2 locality puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from 4.9M to 3.2M. Lower cache traffic means the loop waits less for its loads. With the changes below, v9 adds 2.9% of throughput on top of v8 at K=8192 (1485 → 1528 TFLOPS), about 2% of it from L2 locality, and 13% at K=16384, nearly all from L2 locality.
+**The L2 puzzle.** MI350 has 8 XCDs, each with its own L2 cache. By default, adjacent workgroups land on different XCDs, destroying cache reuse. We remap PIDs so adjacent tiles share an XCD, then use **GROUP_SIZE_M** to reshape tile layout within each XCD. A simple math model emerges: minimize GM + ⌈P/GM⌉ where P is workgroups per XCD. For P=32, the optimal GM is 4, 6, or 8. Hardware counters confirm: L2 misses drop from 4.8M to 3.2M.
 
-**The prologue and epilogue.** At small K, the fixed work per workgroup is a large share of the launch. v9 removes the runtime division from the tile mapping with a host-computed magic number. It also reorganizes the epilogue: each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. The epilogue loses all its AGPR copies, its LDS round trip and the write-back at kernel end. At M = N = 4096, K = 512 this adds 14% TFLOPS; at K = 8192, where the chip is power-limited, the gain is about 1%.
+**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. When an XCD gets to its second half, another XCD has already brought it into the memory-side cache. This alone adds 21.1% TFLOPS at K = 32768 in bf16. On larger grids v9 hands out the tiles in blocks of 16 × 16, so that XCDs keep sharing tiles this way.
 
-**Who starts where.** Two XCDs read each A tile and four read each B tile, and by default they all ask memory for the same half of it first. v9 lets the XCDs that share a tile start on different halves. That changes nothing in the loop, and it adds 20% TFLOPS at K = 32768 in fp16, where the loop waits for memory. On larger grids v9 hands out the tiles in blocks of 16 × 16, so that XCDs keep sharing tiles this way.
+Together these add 2.4% on top of v8 at K=8192 (1485 → 1521 TFLOPS) and 11% at K=16384.
+
+### Act V: Beyond the Loop (v10)
+
+**v10 — Prologue, Epilogue and Stores.** The loop is now close to its limit, so v10 looks at the work each workgroup does before and after it. That work does not shrink with K, so at small K it is a large share of the launch.
+
+- **The prologue** loses its runtime division: the tile mapping multiplies by a magic number from the host instead.
+- **The epilogue** is reorganized. Each quadrant finishes and is stored before the next one starts, the last MFMAs write VGPRs, permuted B columns let each lane store C straight from the MFMA registers, and C is stored write-through. All AGPR copies, the LDS round trip and the write-back at kernel end are gone.
+- **The C stores** of all workgroups reach all 128 memory channels at a time instead of 64, because the start halves now also change from tile to tile.
+
+At M = N = 4096 this adds 20.2% TFLOPS at K = 512 (bf16). At K = 8192 the gain is 1.0%.
 
 ### The Results
 
@@ -123,7 +135,7 @@ Recommended order:
 3. Use thread traces and layout visualizations to build intuition
 4. Pay attention to bottleneck analysis sections—they motivate the next version
 
-If you only want the fastest kernel, jump to v9 with the MFMA scheduler + amdgcnas (the `llir+amdgcnas` config). If you want to understand **why** it is fast, start from the beginning.
+If you only want the fastest kernel, jump to v10 with the MFMA scheduler + amdgcnas (the `llir+amdgcnas` config). If you want to understand **why** it is fast, start from the beginning.
 
 > [!TIP]
 > Each README follows a consistent structure: Motivation → Design → Performance Analysis → What Comes Next. This progression builds understanding incrementally.

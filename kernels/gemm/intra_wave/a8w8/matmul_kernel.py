@@ -109,7 +109,7 @@ def a8w8_kernel(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (a16w16/v9 README section 6).
+    # which is the tile's second one for some workgroups (a16w16/v9 README section 4).
     m_top, m_bot, n_left, n_right = get_half_starts(
         pid_m, pid_n, BLOCK_M, BLOCK_N, SPLIT_A, SPLIT_B
     )
@@ -192,7 +192,7 @@ def a8w8_kernel(
     offs_ak = gl.arange(0, BLOCK_K, gl.SliceLayout(0, gLoadLayoutA))
 
     offs_bn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gLoadLayoutB))
-    # B columns in the order tau(n) = bits (n64 n16 n8 n4 n32 n2 n1) of n, as in a16w16/v9: after the
+    # B columns in the order tau(n) = bits (n64 n16 n8 n4 n32 n2 n1) of n, as in a16w16/v10: after the
     # epilogue undoes tau (_unpermute_n) each lane holds 8 consecutive C columns (one 16 B store).
     offs_bn = (offs_bn & 0b1000011) | ((offs_bn & 0b0011100) << 1) | ((offs_bn & 0b0100000) >> 3)
     offs_bk = gl.arange(0, BLOCK_K, gl.SliceLayout(1, gLoadLayoutB))
@@ -416,7 +416,7 @@ def a8w8_kernel(
     offs_cn = gl.arange(0, BLOCK_N // 2, gl.SliceLayout(0, gStoreLayoutC))
     c_base = c_ptr + pid_m * BLOCK_M * stride_cm + pid_n * BLOCK_N * stride_cn
     # One offset tensor within a quadrant, plus one pointer per quadrant, computed right before its
-    # store (a16w16/v9 README section 4).
+    # store (a16w16/v10 README section 4).
     c_offsets = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
 
     ## Iterations iterMax - 2 and iterMax - 1, quadrant-major: each quadrant runs both K steps and
@@ -498,8 +498,8 @@ def matmul(a, b, schedule_hint="mfma-schedule", c=None):
     GRID_MN = triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N)
     grid = (GRID_MN, 1)
     NUM_XCDS = 8
-    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 5.6
-    # and 6.1). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
+    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 3.6
+    # and 4.3). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
     GROUP_SIZE_M, SPLIT_A, SPLIT_B = tile_mapping(M, N, BLOCK_M, BLOCK_N)
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
     # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.

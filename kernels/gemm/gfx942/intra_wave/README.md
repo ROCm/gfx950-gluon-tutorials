@@ -1,6 +1,6 @@
 # intra_wave — 4-wave a16w16 GEMM for gfx942 / MI300X
 
-The gfx950 tutorial's [`v10_beyond_hotloop`](../../intra_wave/a16w16/v10_beyond_hotloop) kernel
+The gfx950 tutorial's [`v9_cache_reuse`](../../intra_wave/a16w16/v9_cache_reuse) kernel
 moved to MI300X: 4 warps/CTA = **1 wave/SIMD**, a 256×256×64 tile split into a 2×2 grid
 of 128×128 quadrants, and XCD-aware PID remapping with `GROUP_SIZE_M=4`. The design is
 v9's; what changes is where the next tile waits (§2). At 1 wave/SIMD there is nothing to
@@ -50,7 +50,7 @@ LDS-latency hiding — the same depth as gfx950's double buffer, which is the po
 
 Side by side, the two kernels are the same design:
 
-| | gfx950 [v9](../../intra_wave/a16w16/v10_beyond_hotloop) | gfx942, this kernel |
+| | gfx950 [v9](../../intra_wave/a16w16/v9_cache_reuse) | gfx942, this kernel |
 |---|---|---|
 | waves | 4, one per SIMD | same |
 | tile and split | 256×256×64, `A_top`/`A_bot` × `B_left`/`B_right` | same |

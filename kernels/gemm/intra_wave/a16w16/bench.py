@@ -71,6 +71,7 @@ VERSION_MAP = {
     6: "v6_loop_unroll",
     7: "v7_sliceN",
     8: "v8_sliceMN",
+    9: "v9_cache_reuse",
     10: "v10_beyond_hotloop",
 }
 
@@ -142,7 +143,7 @@ def parse_args():
         "--version",
         type=int,
         default=10,
-        choices=[*range(0, 9), 10],
+        choices=range(0, 11),
         help="Kernel version to benchmark (default: 10, the final version)",
     )
     parser.add_argument(

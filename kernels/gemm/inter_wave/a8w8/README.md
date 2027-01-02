@@ -4,7 +4,7 @@
   <img src="images/maturity_radar.png" alt="8-wave a8w8 optimization maturity" width="300">
 </p>
 
-**Optimization maturity (rough).** Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../../intra_wave/a16w16/v0_naive/README.md); the polygon vs the dashed "optimal" envelope shows how mature this kernel is.
+**Optimization maturity (rough).** Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../../intra_wave/a16w16/v0_naive/README.md); the polygon vs the dashed "optimal" envelope shows how mature this kernel is.
 
 
 An **8-wave** (8 warps/CTA → **2 waves/SIMD**) BF8/e5m2 GEMM for gfx950 / MI350X /
@@ -48,16 +48,16 @@ from the async-copy write (AC) by allocation — the loads stay plain (non-relax
 no extra `s_barrier`. The hot loop runs at ~97% MFMA efficiency, and the
 whole kernel is **spill-free** at 252 VGPRs: the epilogue finishes and stores one `[128×128]`
 quadrant at a time, straight from the MFMA registers
-([`a16w16/v9` §4](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#4-a-shorter-epilogue)), so the four
+([`a16w16/v10` §4](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#4-a-shorter-epilogue)), so the four
 accumulators and the store path fit in the 256-VGPR budget.
 
 XCDs that share an A or B tile start on different halves of it
-([`a16w16/v9` §6](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#6-optimize-hbm-efficiency)).
+([`a16w16/v9` §4](../../intra_wave/a16w16/v9_cache_reuse/README.md#4-reuse-across-xcds-start-on-different-halves)).
 At M = N = 4096 this alone adds 3.6% TFLOPS at K = 512 and 2.0% at K = 32768; at
 M = N = 8192, K = 512 it adds 24%. Grids with more than 16 rows of tiles are handed out in blocks of
-16 × 16 tiles ([`a16w16/v9` §6.2](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#62-larger-grids-tiles-in-blocks-of-16--16)),
+16 × 16 tiles ([`a16w16/v9` §4.2](../../intra_wave/a16w16/v9_cache_reuse/README.md#42-larger-grids-tiles-in-blocks-of-16--16)),
 which adds 6% at M = N = 8192, K = 131072, where a row is exactly 128 KiB long. On smaller grids the host
-chooses the mapping from the number of tiles ([`a16w16/v9` §6.5](../../intra_wave/a16w16/v10_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)),
+chooses the mapping from the number of tiles ([`a16w16/v9` §4.3](../../intra_wave/a16w16/v9_cache_reuse/README.md#43-smaller-grids-which-xcds-share-a-tile)),
 which adds up to 12% TFLOPS at M = 2048, N = 2048, K = 65536.
 
 ## 2. Performance

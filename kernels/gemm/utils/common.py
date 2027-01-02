@@ -132,7 +132,7 @@ def get_pids_magic(
     instruction, that compiles to a reciprocal-and-correct sequence at the start of every workgroup.
     Here the quotient comes from a multiply-high by MAGIC = group_div_magic(M, N, BM, BN,
     GROUP_SIZE_M), computed once on the host. Every group is full, so the remaining divisions are by
-    the constexpr GROUP_SIZE_M (see the v9 README, section 3).
+    the constexpr GROUP_SIZE_M (see the a16w16 v10 README, section 3).
     """
     pid = gl.program_id(axis=0)
     num_pid_n = gl.cdiv(N, BN)
@@ -178,7 +178,7 @@ def get_pids_blocks(
     GROUP_SIZE_M: gl.constexpr,
     TILE_BLOCK: gl.constexpr,
 ):
-    """Tile mapping in blocks of TILE_BLOCK x TILE_BLOCK (16x16) tiles (v9 README, section 6.2).
+    """Tile mapping in blocks of TILE_BLOCK x TILE_BLOCK (16x16) tiles (a16w16 v9 README, section 4.2).
 
     `get_pids` gives each XCD GRID_MN / 8 consecutive tiles. On a grid with 32 rows, the first 256
     workgroups then cover 32 rows x 8 columns: each A tile is read by one XCD only, so no other XCD
@@ -186,7 +186,7 @@ def get_pids_blocks(
     block the mapping is that of a 16x16 grid: two XCDs share each A tile and four each B tile.
 
     MAGIC = group_div_magic(M, N, BM, BN, TILE_BLOCK) replaces the division by the number of tiles
-    in one row of blocks.
+    in one row of blocks (a16w16 v10 README, section 3). With MAGIC = None the kernel divides.
     """
     pid = gl.program_id(axis=0)
     pids_per_block: gl.constexpr = TILE_BLOCK * TILE_BLOCK
@@ -195,7 +195,10 @@ def get_pids_blocks(
 
     ## which block
     pids_per_block_row = TILE_BLOCK * gl.cdiv(N, BN)
-    block_m = ((pid.to(gl.int64) * MAGIC) >> 32).to(gl.int32)  # pid // pids_per_block_row
+    if MAGIC is None:
+        block_m = pid // pids_per_block_row
+    else:
+        block_m = ((pid.to(gl.int64) * MAGIC) >> 32).to(gl.int32)  # pid // pids_per_block_row
     block_n = (pid - block_m * pids_per_block_row) // pids_per_block
 
     ## which tile of the block: the XCD remapping and the GROUP_SIZE_M swizzle of get_pids
@@ -230,8 +233,8 @@ def tile_mapping(M, N, BM, BN, NUM_XCDS=8, NUM_CUS=256):
     """Host side of the tile mapping: GROUP_SIZE_M, and SPLIT_A and SPLIT_B for `get_half_starts`.
 
     For a grid whose tiles all run at once (at most one per CU, 256), it takes the GROUP_SIZE_M with
-    which the XCDs together fetch the fewest tiles of A and B (v9 README, section 5.6), and then the
-    bits that split the readers of each tile most evenly between its halves (section 6.5). It needs
+    which the XCDs together fetch the fewest tiles of A and B (a16w16 v9 README, section 3.6), then the
+    bits that split the readers of each tile most evenly between its halves (section 4.3). It needs
     only the number of tiles in M and N. Larger grids keep the values of a 16x16 grid.
     """
     num_pid_m, num_pid_n = triton.cdiv(M, BM), triton.cdiv(N, BN)
@@ -255,7 +258,7 @@ def tile_mapping(M, N, BM, BN, NUM_XCDS=8, NUM_CUS=256):
 
     best = None
     # Splitting the workgroups of one XCD too helps on grids that leave CUs idle. When all 256 run, it
-    # was slower (v9 README, section 6.5).
+    # was slower (a16w16 v9 README, section 4.3).
     by_tile_options = (False,) if grid_mn == NUM_CUS else (False, True)
     for fetched, group_size_m, tiles in layouts:
         if fetched > fewest:
@@ -280,10 +283,11 @@ def get_half_starts(
     BN: gl.constexpr,
     SPLIT_A: gl.constexpr,
     SPLIT_B: gl.constexpr,
+    SPREAD_STORES: gl.constexpr = True,
 ):
     """The order in which a workgroup loads the two halves of its A tile and of its B tile.
 
-    For kernels that load each tile as two halves (v9 README, section 6). Returns the offsets,
+    For kernels that load each tile as two halves (a16w16 v9 README, section 4). Returns the offsets,
     within the tile, of the half loaded first and of the other one: rows (m_top, m_bot) of A and
     columns (n_left, n_right) of B. m_top is 0 or BM // 2, n_left is 0 or BN // 2.
 
@@ -292,16 +296,20 @@ def get_half_starts(
       a B tile. `tile_mapping` chooses them. At M = N = 4096 they are bits 0 and 1.
     - Workgroups of one XCD that share a tile start on the same half of it, so they can still reuse
       each other's lines in that XCD's L2. With by_tile they also split, by bit 1 of the other tile
-      number: that is for small grids where only one XCD reads a tile (section 6.5).
-    - The bits of pid_m and pid_n change the start from tile to tile. That spreads the C stores at the
-      end of the kernel over the memory (v9 README, section 6.4).
+      number: that is for small grids where only one XCD reads a tile (section 4.3).
+    - With SPREAD_STORES the start also changes from tile to tile, by a bit of pid_m and of pid_n. That
+      spreads the C stores at the end of the kernel over the memory (a16w16 v10 README, section 5).
     """
     pid = gl.program_id(axis=0)  # its low 3 bits are the XCD number (8 XCDs)
-    half_m = (pid >> SPLIT_A[0]) ^ (pid_m >> 2)
+    half_m = pid >> SPLIT_A[0]
+    if SPREAD_STORES:
+        half_m = half_m ^ (pid_m >> 2)
     if SPLIT_A[1]:
         half_m = half_m ^ (pid_n >> 1)
     m_top = (half_m & 1) * (BM // 2)
-    half_n = (pid >> SPLIT_B[0]) ^ (pid_n >> 1)
+    half_n = pid >> SPLIT_B[0]
+    if SPREAD_STORES:
+        half_n = half_n ^ (pid_n >> 1)
     if SPLIT_B[1]:
         half_n = half_n ^ (pid_m >> 1)
     n_left = (half_n & 1) * (BN // 2)

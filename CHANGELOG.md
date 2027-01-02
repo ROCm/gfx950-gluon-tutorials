@@ -7,11 +7,18 @@ compiler / Triton evolution.
 
 ## 2026-12-26 — Shorter epilogue, division-free tile mapping and start halves in the latest GEMMs
 
-The newest version of every GEMM (a16w16 v9, a8w8, a4w4 v1, and the 8-wave a16w16, a8w8 and
+The newest version of every GEMM (a16w16 v10, a8w8, a4w4 v1, and the 8-wave a16w16, a8w8 and
 a4w4 v2) does less work outside its hot loop, and changes which half of a tile each workgroup loads
 first. The hot loops are unchanged (the 8-wave a4w4 v2 gets two more scalar instructions), and the
 output is bit-identical to the previous kernels.
 
+- **a16w16 v9 is split into two versions.** [`v9_cache_reuse`](kernels/gemm/intra_wave/a16w16/v9_cache_reuse/README.md) keeps v8's
+  epilogue and has everything that lets more loads find their data in a cache: the XCD-aware PID
+  remapping of the earlier v9, the start halves, and the mapping for larger and smaller grids.
+  [`v10_beyond_hotloop`](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md) adds what runs outside the loop: the prologue, the
+  epilogue and the order of the C stores. `bench.py` runs v10 by default, and `--version 9` now means
+  `v9_cache_reuse`. In this entry's tables "a16w16" compares the earlier v9 with v10. In the entries
+  below, "v9" is the kernel from before the split, `v9_beyond_hotloop`.
 - **Quadrant-major epilogue.** The last two K steps run quadrant by quadrant, and each quadrant is
   stored before the next one starts, so the stores overlap the remaining MFMAs.
 - **VGPR results for the last K step** (4-wave kernels): `cd_regclass="v"` on the final MFMAs removes
@@ -25,9 +32,9 @@ output is bit-identical to the previous kernels.
   [`common.py`](kernels/gemm/utils/common.py), with `get_pids` as the fallback.
 - **XCDs that share a tile start on different halves of it**: `get_half_starts` in the same file. Only
   the start offsets change. It shortens the launches whose loop waits for memory, and the C stores on
-  larger grids. A's half also changes with bit 2 of the tile number, B's with bit 1 ([why](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#64-which-bit-of-the-tile-number)).
+  larger grids. A's half also changes with bit 2 of the tile number, B's with bit 1 ([why](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#5-spread-the-c-stores-over-the-memory)).
 - **Grids of up to 256 tiles choose their own mapping**: `tile_mapping` picks `GROUP_SIZE_M` and the XCD bits of the
-  start halves from the number of tiles in M and N ([why](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#65-smaller-grids-which-xcds-share-a-tile)). At 4096x4096 nothing changes.
+  start halves from the number of tiles in M and N ([why](kernels/gemm/intra_wave/a16w16/v9_cache_reuse/README.md#43-smaller-grids-which-xcds-share-a-tile)). At 4096x4096 nothing changes.
 - **Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles**: `get_pids_blocks`
   in the same file. The 256 workgroups that run together then share tiles between XCDs as they do on a
   4096x4096 grid. Kernels keep the old order when the grid does not divide into whole blocks.
@@ -35,17 +42,20 @@ output is bit-identical to the previous kernels.
   shortest K.
 - **amdgcnas** keeps the operand separators it parsed. It used to re-join operands with commas, and
   the assembler rejects `sc0, sc1`. Existing kernels assemble to the same bytes.
+- **The maturity radars have new axes.** "Global latency" and "LDS latency" are now "Global prefetch" and
+  "LDS prefetch", "L2 locality" is now "Cache reuse", and "Outside the loop" is new.
 
-The design is in [v9 §3, §4 and §6](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#3-a-shorter-prologue).
+The design is in [v9 §3 and §4](kernels/gemm/intra_wave/a16w16/v9_cache_reuse/README.md#3-reuse-within-an-xcd-l2) and
+[v10 §3 to §5](kernels/gemm/intra_wave/a16w16/v10_beyond_hotloop/README.md#3-a-shorter-prologue).
 
 **Numbers.** One MI355X at its 1400 W power cap and default settings, Triton `gfx950-tutorial-v3.1`,
 M = N = 4096, with the method of the entry below. Both versions ran in the same rounds; medians of
-five runs (nine at each kernel's shortest K; 11 for a16w16 v9 at K=16384 and 32768, a8w8 from K=8192,
+five runs (nine at each kernel's shortest K; 11 for a16w16 at K=16384 and 32768, a8w8 from K=8192,
 the 8-wave a8w8 at K=32768 and the 8-wave a4w4 at K=8192). Change in TFLOPS:
 
 | kernel | K=512 | 1024 | 2048 | 8192 | 16384 | 32768 |
 |---|---|---|---|---|---|---|
-| a16w16 v9 (bf16; fp16 from K=16384) | +17.6% | +11.8% | +5.8% | +1.9% | +1.9% | +18.7% |
+| a16w16 (bf16; fp16 from K=16384) | +17.6% | +11.8% | +5.8% | +1.9% | +1.9% | +18.7% |
 | a8w8 | +35.6% | +20.7% | +13.1% | +1.7% | +1.7% | +7.4% |
 | a4w4 v1 | — | +33.3% | +13.4% | +5.2% | +2.2% | +0.3% |
 | 8-wave a16w16 (bf16; fp16 from K=16384) | +27.7% | +16.6% | +10.3% | +2.5% | +1.2% | +17.3% |
@@ -57,14 +67,14 @@ earlier version needs 3 to 10 s of load to reach its full speed, longer than the
 one is at full speed right away. Under steady load the gains are +6.9%, +3.0% and +0.5%.
 
 The shorter prologue and epilogue save a fixed amount of work per workgroup, so the gain is largest
-at small K. At K=32768 the start halves alone add 20% in a16w16 v9, 18% in the 8-wave
+at small K. At K=32768 the start halves alone add 20% in a16w16 v10, 18% in the 8-wave
 a16w16, 4% in a8w8 and 2% in the 8-wave a8w8, and nothing in the a4w4 kernels. The headline rows,
 TFLOPS and in-loop MFMA efficiency (median of three to six traces; one trace scatters by a few points):
 
 | kernel, shape | before | now | TFLOPS | VGPRs / spills |
 |---|---|---|---|---|
-| a16w16 v9 `llir+amdgcnas`, fp16 K=8192 | 1514, 94.0% | 1528, 96.4% | +0.9% | 456 / 0 → 500 / 0 |
-| a16w16 v9 `llir+amdgcnas`, bf16 K=8192 | 1583, 95.0% | 1613, 96.8% | +1.9% | as fp16 |
+| a16w16 `llir+amdgcnas`, fp16 K=8192 | 1514, 94.0% | 1528, 96.4% | +0.9% | 456 / 0 → 500 / 0 |
+| a16w16 `llir+amdgcnas`, bf16 K=8192 | 1583, 95.0% | 1613, 96.8% | +1.9% | as fp16 |
 | a8w8 `llir+amdgcnas`, K=16384 | 3239, 96.5% | 3294, 97.1% | +1.7% | 448 / 0 → 496 / 0 |
 | a4w4 v1 `llir+amdgcnas`, K=32768 | 5599, 90.5% | 5618, 91.3% | +0.3% | 464 / 0 → 508 / 0 |
 | 8-wave a16w16, fp16 K=8192 | 1457, 97.9% | 1485, 98.7% | +1.9% | 242 / 0 → 249 / 0 |
@@ -72,7 +82,7 @@ TFLOPS and in-loop MFMA efficiency (median of three to six traces; one trace sca
 | 8-wave a8w8, K=16384 | 3096, 97.5% | 3235, 98.1% | +4.5% | 256 / 8 → 252 / 0 |
 | 8-wave a4w4 v2, K=32768 | 4989, 97.8% | 5126, 96.5% | +2.7% | 244 / 0 → 256 / 0 |
 
-**fp16 at K=32768** gains the most of the long launches: v9 goes from 1316 to 1561 TFLOPS (in-loop
+**fp16 at K=32768** gains the most of the long launches: a16w16 goes from 1316 to 1561 TFLOPS (in-loop
 MFMA efficiency 64% -> 93%) and the 8-wave kernel from 1303 to 1528 (67% -> 96%). This comes from the
 start halves. Without them the two kernels would lose 2.3% and 0.6% of their earlier TFLOPS at this
 shape, because the permuted B columns change which columns one `buffer_load` fetches.
@@ -81,7 +91,7 @@ shape, because the permuted B columns change which columns one `buffer_load` fet
 
 | kernel, shortest K | 8192×4096 | 4096×8192 | 8192×8192 | 12288×8192 | 8192×8192, K=2048 |
 |---|---|---|---|---|---|
-| a16w16 v9, K=512 (bf16) | +26.1% | +11.7% | +21.8% | +7.1% | +3.8% |
+| a16w16, K=512 (bf16) | +26.1% | +11.7% | +21.8% | +7.1% | +3.8% |
 | a8w8, K=512 | +40.1% | +22.2% | +25.6% | +10.5% | +12.6% |
 | a4w4 v1, K=1024 | +39.5% | +24.1% | +30.2% | +14.9% | +16.8% |
 | 8-wave a16w16, K=512 (bf16) | +30.6% | +21.2% | +27.6% | +17.6% | +9.8% |
@@ -92,8 +102,8 @@ shape, because the permuted B columns change which columns one `buffer_load` fet
 
 | kernel | 2048×2048 | 1024×8192 | 8192×1024 | 2048×4096 | 8192×2048 |
 |---|---|---|---|---|---|
-| a16w16 v9, K=512 (bf16) | +12.9% | +24.0% | +22.3% | +23.2% | +13.8% |
-| a16w16 v9, K=32768 (bf16) | +28.6% | +13.5% | +16.0% | +22.1% | +2.6% |
+| a16w16, K=512 (bf16) | +12.9% | +24.0% | +22.3% | +23.2% | +13.8% |
+| a16w16, K=32768 (bf16) | +28.6% | +13.5% | +16.0% | +22.1% | +2.6% |
 | a8w8, K=512 | +26.3% | +38.5% | +38.4% | +39.7% | +29.3% |
 | a8w8, K=65536 | +26.8% | +16.9% | +16.6% | +23.4% | +4.3% |
 | a4w4 v1, K=1024 | +29.2% | +41.0% | +35.5% | +41.8% | +29.0% |
@@ -105,15 +115,16 @@ shape, because the permuted B columns change which columns one `buffer_load` fet
 | 8-wave a4w4 v2, K=1024 | +41.4% | +46.5% | +46.7% | +49.1% | +40.1% |
 | 8-wave a4w4 v2, K=131072 | +21.2% | +11.8% | +10.3% | +16.8% | +0.6% |
 
-Without the start halves, a16w16 v9, a8w8 and a4w4 v1 would lose up to 2% of their earlier TFLOPS at
+Without the start halves, a16w16 v10, a8w8 and a4w4 v1 would lose up to 2% of their earlier TFLOPS at
 8192×8192, because the stores of all workgroups would reach only half of the memory channels at a time.
 
-The blocks matter most where a row is exactly 128 KiB long. At 8192×8192 they add 9% to a16w16 v9 at
+The blocks matter most where a row is exactly 128 KiB long. At 8192×8192 they add 9% to a16w16 v10 at
 K=65536 (bf16), 10% to a8w8 and 6% to the 8-wave a8w8 at K=131072. At the shortest K they cost up to 6%
 on that grid.
 
-The a16w16 v9 README now compares v9 with v8 in one chart (bf16, M = N = 4096 and 8192, K = 512 to
-65536). Its L2 counter table is re-measured: v8 5.28M -> 4.85M misses per launch, v9 4.10M -> 3.17M.
+The a16w16 v9 and v10 READMEs each compare their kernel with the version before it in one chart (bf16,
+M = N = 4096 and 8192, K = 512 to 65536). The L2 counter table in the v9 README is re-measured: v8 5.28M ->
+4.82M misses per launch, v9 4.10M -> 3.16M.
 
 ---
 

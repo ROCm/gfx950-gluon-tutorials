@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="this version (v1_combineBsc) optimization maturity" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (v0_sliceMN), right = this version (v1_combineBsc). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md).
+**Optimization maturity (rough).** Left = previous (v0_sliceMN), right = this version (v1_combineBsc). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../../../intra_wave/a16w16/v0_naive/README.md).
 
 
 ## 1. What changed from v0

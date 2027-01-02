@@ -81,20 +81,13 @@ def v10_beyond_hotloop(
     SPLIT_B: gl.constexpr,
 ):
     """
-    Beyond the hot loop: L2 locality + interleaved epilogue on top of v8_sliceMN.
+    Beyond the hot loop: a shorter prologue and epilogue and faster C stores on top of v9_cache_reuse.
 
-    Builds on v8's slice-both-M-and-N design (4 quadrant accumulators, unrolled by 2,
-    pre-computed _next offsets) and adds:
+    The hot loop and the tile mapping are v9's. New here:
 
-    1. XCD-aware PID remapping + GROUP_SIZE_M workgroup swizzling for L2 cache locality.
-       With USE_MAGIC the mapping's runtime division becomes a multiply by a host-computed
-       magic number (get_pids_magic).
-       With TILE_BLOCK, tiles are handed out in blocks of 16x16 on grids with more than 16 rows of
-       tiles, so that 256 workgroups that run together cover one block (get_pids_blocks, README
-       section 6.2).
-    2. Workgroups on different XCDs that share an A or B tile load its two halves in opposite order
-       (get_half_starts, README section 6).
-    3. A shorter epilogue (README section 4):
+    1. No runtime division in the tile mapping: with USE_MAGIC, or with TILE_BLOCK, it becomes a
+       multiply by a host-computed magic number (README section 3).
+    2. A shorter epilogue (README section 4):
        - quadrant-major order: each 128x128 quadrant finishes its last two K steps and is
          stored before the next quadrant starts, so stores overlap the remaining MFMAs;
        - the last K step's MFMAs write VGPRs (cd_regclass="v"), so no AGPR->VGPR copies sit
@@ -104,6 +97,8 @@ def v10_beyond_hotloop(
          round trip;
        - C is stored write-through (cache=".wt"), so no dirty C lines are left in L2 to be
          written back after the last workgroup.
+    3. The half that a workgroup starts on also changes from tile to tile, which spreads the C stores
+       over the memory (get_half_starts, README section 5).
     """
 
     if TILE_BLOCK is not None:
@@ -113,7 +108,7 @@ def v10_beyond_hotloop(
     else:
         pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
     # Which half of A and of B this workgroup loads first: "top" and "left" below mean the first half,
-    # which is the tile's second one for some workgroups (README section 6).
+    # which is the tile's second one for some workgroups (v9 README section 4, and section 5 here).
     m_top, m_bot, n_left, n_right = get_half_starts(
         pid_m, pid_n, BLOCK_M, BLOCK_N, SPLIT_A, SPLIT_B
     )
@@ -464,8 +459,8 @@ def matmul(a, b, c=None, schedule_hint="mfma-schedule"):
     GRID_MN = triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N)
     grid = (GRID_MN, 1)
     NUM_XCDS = 8
-    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 5.6
-    # and 6.1). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
+    # Rows of tiles per group, and which XCDs start on which half of a tile (v9 README, sections 3.6
+    # and 4.3). At M = N = 4096: 4, bit 0 of the XCD number for A and bit 1 for B.
     GROUP_SIZE_M, SPLIT_A, SPLIT_B = tile_mapping(M, N, BLOCK_M, BLOCK_N)
     # Tile mapping without a runtime division when every GROUP_SIZE_M group is full.
     # Grids with more than 16 rows of tiles are handed out in blocks of 16x16 tiles.

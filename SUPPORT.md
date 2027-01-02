@@ -26,7 +26,7 @@ Issues and pull requests are triaged on a **best-effort basis** by the AMD ML So
 
 - **Bug reports** that affect correctness or reproducibility are highest priority.
 - **Documentation improvements** (typos, broken links, clearer wording) are welcome.
-- **New kernel versions** beyond the existing v0–v9 progression should be discussed in an issue first; this repository is structured as a teaching narrative, and unrelated kernels likely belong in their own repository.
+- **New kernel versions** beyond the existing v0–v10 progression should be discussed in an issue first; this repository is structured as a teaching narrative, and unrelated kernels likely belong in their own repository.
 
 ## Hardware
 

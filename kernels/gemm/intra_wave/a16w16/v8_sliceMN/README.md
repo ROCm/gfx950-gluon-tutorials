@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="v8_sliceMN optimization maturity (current)" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (`v7_sliceN`), right = this version (`v8_sliceMN`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
+**Optimization maturity (rough).** Left = previous (`v7_sliceN`), right = this version (`v8_sliceMN`). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
 
 
 ## 1. Directory Structure
@@ -256,8 +256,8 @@ python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+a
 python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+amdgcnas --K 16384 --dtype fp16
 ```
 
-At K=8192 both kernels reach 93–94% MFMA efficiency. At K=16384 both lose efficiency in the measurement window, v7 falling to 78.4% and v8 to 85.1%, and both slow down. v8 holds more of its efficiency but is not faster: its median is 1369 TFLOPS against v7's 1398, and its three runs spread from 1363 to 1432. (At this shape the two columns need not line up: TFLOPS is a mean over the 1 s window, MFMA efficiency one traced dispatch.) Spreading the loads over the loop does not, on its own, hold the throughput at large K under sustained load. What recovers it is L2 locality: [`v10_beyond_hotloop`](../v10_beyond_hotloop/README.md) runs K=16384 at 1547 TFLOPS and 94.2%.
+At K=8192 both kernels reach 93–94% MFMA efficiency. At K=16384 both lose efficiency in the measurement window, v7 falling to 78.4% and v8 to 85.1%, and both slow down. v8 holds more of its efficiency but is not faster: its median is 1369 TFLOPS against v7's 1398, and its three runs spread from 1363 to 1432. (At this shape the two columns need not line up: TFLOPS is a mean over the 1 s window, MFMA efficiency one traced dispatch.) Spreading the loads over the loop does not, on its own, hold the throughput at large K under sustained load. What recovers it is cache reuse: [`v9_cache_reuse`](../v9_cache_reuse/README.md) runs K=16384 at 1549 TFLOPS and 93.6%.
 
 ## 6. What Comes Next
 
-In `v10_beyond_hotloop`, we shift focus to optimizations outside the loop — L2 cache locality via XCD-aware PID remapping and `GROUP_SIZE_M` workgroup swizzling.
+Every version so far hides the latency of the loads. In [`v9_cache_reuse`](../v9_cache_reuse/README.md), we make the loads themselves faster: XCD-aware PID remapping and `GROUP_SIZE_M` workgroup swizzling let more of them find their data in a cache.

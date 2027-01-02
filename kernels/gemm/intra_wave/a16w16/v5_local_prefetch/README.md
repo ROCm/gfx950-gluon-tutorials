@@ -6,7 +6,7 @@
   <img src="images/maturity_radar.png" alt="v5_local_prefetch optimization maturity (current)" width="300">
 </p>
 
-**Optimization maturity (rough).** Left = previous (`v4_global_prefetch`), right = this version (`v5_local_prefetch`). Axes — codegen, global latency, LDS latency, LDS bank conflict, scheduling, L2 locality — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
+**Optimization maturity (rough).** Left = previous (`v4_global_prefetch`), right = this version (`v5_local_prefetch`). Axes — codegen, global prefetch, LDS prefetch, LDS bank conflict, scheduling, cache reuse, outside the loop — are defined in the [`v0_naive` README](../v0_naive/README.md); each version pushes the axes it improves toward the dashed "optimal" envelope.
 
 
 ## 1. Directory Structure
@@ -154,7 +154,7 @@ acc = gl.amd.cdna3.mfma(a, b, acc)
 On its own the 3-stage pipeline buys nothing in the baseline case (1087 → 1095 TFLOPS): the compiler does not interleave the extra stage's work with the MFMAs. Combined with the MFMA scheduler, throughput rises to 1177 TFLOPS and MFMA efficiency from 50.2% to 58.2% — a **7% improvement** over the v5 baseline by interleaving MFMA with memory operations. Local prefetch and the scheduler are a unit: neither is worth much without the other.
 
 > [!NOTE]
-> **`v5 + MFMA scheduler` is the canonical v5.** All later versions (v6–v9) build on v5 with the MFMA scheduler enabled, and this README's performance tables list `v5 + MFMA scheduler` as the reference point. When later READMEs refer to "v5" without qualification, they mean this configuration — the MFMA scheduler is always assumed on from here forward. For the design rationale behind why a block-level programming model lets us build a scheduler this simple, see [`/docs/performance_philosophy.md`](../../../../../docs/performance_philosophy.md).
+> **`v5 + MFMA scheduler` is the canonical v5.** All later versions (v6–v10) build on v5 with the MFMA scheduler enabled, and this README's performance tables list `v5 + MFMA scheduler` as the reference point. When later READMEs refer to "v5" without qualification, they mean this configuration — the MFMA scheduler is always assumed on from here forward. For the design rationale behind why a block-level programming model lets us build a scheduler this simple, see [`/docs/performance_philosophy.md`](../../../../../docs/performance_philosophy.md).
 
 Performance is collected using:
 ```bash
