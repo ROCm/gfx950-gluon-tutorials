@@ -35,7 +35,7 @@ The 64-register headroom improvement (448 → 384) makes room for auxiliary oper
 But slicing both M and N changes the pipeline structure fundamentally. Instead of two regions per K-step (v7: left half, right half), we now have four regions (tl, bl, tr, br). This restructuring has two important consequences explored in this version:
 
 1. **The copy problem from v5 is eliminated by design** (Section 3)
-2. **A buffer load stall in v7 at large K is resolved** (Section 4)
+2. **A buffer load stall in v7 at large K gets shorter** (Section 4)
 
 ## 3. Pipeline Design: Four Regions per K-Step
 
@@ -133,7 +133,7 @@ Compared to v7's 448, this is 64 fewer registers — headroom that accommodates 
 
 ## 4. Buffer Load Throughput and TCP Limitations
 
-This section explains a throughput limitation that affects v7 at large K values and how v8's four-region structure resolves it.
+This section explains a throughput limitation that affects v7 at large K values and how v8's four-region structure reduces it.
 
 The central concept is the **TCP (Texture Cache Per-CU)** — a 32 KB L1 cache that all memory requests must pass through. The TCP limits how many bytes can be in flight per CU at any given time, and this limit governs whether `buffer_load` instructions stall waiting for earlier requests to complete. For a comprehensive treatment of how TCP capacity interacts with pipeline depth, occupancy, and HBM latency, see the [Memory Bandwidth Model](../../../../../docs/memory_bandwidth_model.md).
 
@@ -201,12 +201,12 @@ In the trace above (yellow rectangles = `buffer_load_to_lds`), the phases unfold
 - If the HBM round-trip takes longer than ~1000 cycles → **stall**, as visible in the trace
 
 > [!NOTE]
-> **Why does HBM latency increase at large K?** The `buffer_load` round-trip time is not a fixed constant — it depends on L2 cache hit rate and HBM contention. At small K (e.g., K=8192), the working set per XCD fits reasonably in L2, and many requests are serviced from L2 rather than HBM. At large K (e.g., K=16384), each workgroup iterates over more K-tiles, increasing the total data footprint. With 256 CUs all streaming through larger regions of the A and B matrices, L2 capacity is exceeded and the miss rate rises. L2 misses must be serviced from HBM (or MALL), which has much higher latency. This pushes the effective `buffer_load` round-trip time beyond the ~1000-cycle budget, triggering the stall.
+> **Why does HBM latency increase at large K?** The `buffer_load` round-trip time is not a fixed constant. It depends on how many requests find their data in the L2, and on how long HBM (or MALL) takes to serve the rest. Counters show that both get worse at large K: more requests miss the L2, and the misses take longer ([v9 §2](../v9_cache_reuse/README.md#2-motivation)). This pushes the effective round-trip time beyond the ~1000-cycle budget, triggering the stall.
 
 > [!IMPORTANT]
 > The `s_waitcnt vmcnt(N)` instruction waits for HBM responses, which is a *different* latency from the TCP issue latency. A `buffer_load` can be "issued" (accepted by the TCP) long before the data arrives from HBM. The vmcnt tracks HBM completions; the TCP queue capacity governs issue rate.
 
-### 4.6. How v8 Solves the Stall
+### 4.6. How v8 Shortens the Stall
 
 In v8, each region issues only **4 `buffer_load_to_lds_dwordx4` per wave** (one half-tile), and there are 4 regions per K-step. The MFMA scheduler interleaves these 4 buffer loads with 32 MFMAs within each region — so buffer loads are evenly distributed rather than clustered.
 
@@ -220,10 +220,10 @@ Tracing through the phases for v8:
 
 **AC A_bot**: 4 more per wave. These go into the FIFO queue (~12 entries, 3 per wave). **Point C: FIFO full.**
 
-**AC B_right**: Each wave tries to issue 4 more `buffer_load_to_lds_dwordx4`. But now ~1500 cycles have elapsed since point A — three full regions of MFMA computation (32 MFMAs x 16 cycles = 512 cycles per region x 3 regions ≈ 1500 cycles). This is long enough to cover even the worst-case HBM latency at large K. The buffer loads issued at point A have finished and retired from the TCP, freeing space for the new requests.
+**AC B_right**: Each wave tries to issue 4 more `buffer_load_to_lds_dwordx4`. But now ~1500 cycles have elapsed since point A — three full regions of MFMA computation (32 MFMAs x 16 cycles = 512 cycles per region x 3 regions ≈ 1500 cycles). That gives HBM about 500 cycles more than in v7. Once the buffer loads issued at point A have finished, they retire from the TCP and free space for the new requests.
 
 > [!IMPORTANT]
-> The key insight: both v7 and v8 interleave buffer loads with MFMAs within each region. The difference is the tiling structure. In v7, the AC for B_right and the AC for A + B_left land in consecutive regions, so 16 buffer loads per wave are issued within ~1000 cycles — not enough for HBM to respond at large K. In v8, the four half-tiles (B_left, A_top, A_bot, B_right) are each loaded in a separate region, spreading the 16 buffer loads across ~1500 cycles of MFMA computation. This gives HBM enough time to retire earlier requests and free TCP space before new ones arrive.
+> The key insight: both v7 and v8 interleave buffer loads with MFMAs within each region. The difference is the tiling structure. In v7, the AC for B_right and the AC for A + B_left land in consecutive regions, so 16 buffer loads per wave are issued within ~1000 cycles — not enough for HBM to respond at large K. In v8, the four half-tiles (B_left, A_top, A_bot, B_right) are each loaded in a separate region, spreading the 16 buffer loads across ~1500 cycles of MFMA computation. This gives HBM more time to answer earlier requests and free TCP space before new ones arrive. At K = 8192 that is nearly always enough. At larger K the stall gets shorter, but it does not go away (§5.2).
 
 The total number of buffer loads per K-step is the same (16 per wave in both v7 and v8). The difference is purely in how the tiling structure distributes them over time.
 
@@ -241,6 +241,8 @@ Unlike the parametric improvements, a tensor-granularity load engine *does* chan
 
 ## 5. Performance Analysis
 
+### 5.1. v7 and v8
+
 We compare v7 (slice N only) and v8 (slice M and N) at two K values — K=8192 (moderate) and K=16384 (large, high HBM contention):
 
 | Version                        |     K | TFLOPS | MFMA Eff. |
@@ -256,8 +258,60 @@ python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+a
 python scripts/run_perf_table.py --kernel a16w16 --versions 7 8 --configs llir+amdgcnas --K 16384 --dtype fp16
 ```
 
-At K=8192 both kernels reach 93–94% MFMA efficiency. At K=16384 both lose efficiency in the measurement window, v7 falling to 78.4% and v8 to 85.1%, and both slow down. v8 holds more of its efficiency but is not faster: its median is 1369 TFLOPS against v7's 1398, and its three runs spread from 1363 to 1432. (At this shape the two columns need not line up: TFLOPS is a mean over the 1 s window, MFMA efficiency one traced dispatch.) Spreading the loads over the loop does not, on its own, hold the throughput at large K under sustained load. What recovers it is cache reuse: [`v9_cache_reuse`](../v9_cache_reuse/README.md) runs K=16384 at 1549 TFLOPS and 93.6%.
+At K=8192 both kernels reach 93–94% MFMA efficiency. At K=16384 both lose efficiency in the measurement window, v7 falling to 78.4% and v8 to 85.1%, and both slow down. v8 holds more of its efficiency but is not faster: its median is 1369 TFLOPS against v7's 1398, and its three runs spread from 1363 to 1432. (At this shape the two columns need not line up: TFLOPS is a mean over the 1 s window, MFMA efficiency one traced dispatch.) So spreading the loads over the loop does not, on its own, hold the throughput at large K.
+
+The thread traces show what v8 gains, here over more values of K (bf16, medians of 15 traces; single traces differ by up to 6 points from the median). One loop iteration has 4,096 cycles of MFMAs and 32 `buffer_load`s per wave in both kernels:
+
+| M = N = 4096 | K = 4096 | 8192 | 16384 | 32768 | 65536 |
+|---|---|---|---|---|---|
+| In-loop MFMA efficiency, v7 | 92.5% | 91.5% | 73.8% | 58.5% | 63.7% |
+| In-loop MFMA efficiency, v8 | 93.5% | 93.1% | 77.4% | 68.8% | 71.1% |
+| Stall at `buffer_load`, cycles per iteration, v7 | 420 | 458 | 1,462 | 2,801 | 2,273 |
+| Stall at `buffer_load`, cycles per iteration, v8 | 347 | 365 | 1,073 | 1,648 | 1,338 |
+
+- **Up to K = 8192, v7 hardly waits for its loads**, so v8 has little to gain: 1 to 2 points. About 200 of the stall cycles are only what it takes to issue 32 loads.
+- **From K = 16384 on, v8 stalls 27–41% less than v7** and gains 4 to 10 points. But more than 1,000 cycles per iteration remain. §5.2 shows where they come from.
+
+### 5.2. Bottleneck Analysis: At Large K the Loads Still Wait
+
+From K = 16384 on, v8's MFMAs fill only 69–77% of the loop (§5.1). A thread trace shows what they wait for. In one loop iteration a wave issues 256 MFMAs, which take 4,096 cycles, and 32 `buffer_load`s. It also passes 8 `s_waitcnt vmcnt`, each of which waits until the data of earlier loads has arrived. Cycles per iteration:
+
+| | K = 8192 | K = 32768 |
+|---|---|---|
+| Whole iteration | 4,401 | 5,957 |
+| Stall at the 8 `s_waitcnt vmcnt` | 32 | 32 |
+| Stall at the 32 `buffer_load`s | 365 | 1,648 |
+| Stall at `s_barrier`, waiting for another wave | 117 | 361 |
+
+![Two loop iterations of one wave at K = 8192 and at K = 32768. At K = 8192 the MFMAs run almost without a gap. At K = 32768 there are long gaps, and in most of them a buffer_load waits to issue. The vmcnt waits are thin ticks at both K.](images/loop_wait.svg)
+
+*Two iterations of about median length, from the traces. A `vmcnt` wait takes 4 cycles and is drawn wider than it is.*
+
+**The loop does not wait at `vmcnt`.** 4 cycles are what the instruction itself takes, so the data has always arrived by then. The loop waits earlier, when it issues the next load. This is the limit of Section 4: the TCP has room for 8 loads per wave, and about 3 more fit in the queue in front of it. The next `buffer_load` cannot issue until the oldest one is done, and the MFMAs behind it wait too. The loop's `vmcnt(20)` waits only for a load that has 20 newer ones behind it, and with about 11 in flight that load finished long ago.
+
+It is the same wait for memory, only at another instruction. With `vmcnt(8)` in place of `vmcnt(20)`, most of it moves to `vmcnt` at K = 32768: 888 cycles there and 435 at `buffer_load`, where the unchanged kernel has 32 and 1,888 in the same three pairs of runs. The iteration does not get longer.
+
+**So the TCP sets how much latency the loop can hide.** At full speed a wave issues a load every 128 cycles (4,096 / 32). With about 11 loads in flight, a load can take about 11 × 128 ≈ 1,400 cycles before the MFMAs have to wait for it. The hardware counter `VmemLatency` shows how long it takes:
+
+| v8, M = N = 4096, bf16 | K = 8192 | 16384 | 32768 | 65536 |
+|---|---|---|---|---|
+| Average latency of a load (`VmemLatency`), cycles | 1,162 | 2,086 | 2,322 | 2,003 |
+
+At K = 8192 a load fits into the 1,400 cycles. From K = 16384 on it takes 2,000 cycles or more, and the loop has no MFMAs to hide the rest. (`VmemLatency` includes the time a load spends in the queue, so it grows further once the TCP is full.)
+
+The stalls are medians of 15 traces, the latency is the median of three runs. They are collected with:
+
+```bash
+# In-loop MFMA efficiency, from a thread trace of one dispatch
+python scripts/run_perf_table.py --kernel a16w16 --versions 8 --configs llir+amdgcnas --K 32768 --dtype bf16
+# Stall cycles per iteration, from the trace that the first command leaves behind
+python scripts/process_json.py kernels/gemm/intra_wave/a16w16/tmp/ui_output_agent_*
+# Latency of the loads
+python scripts/run_counter_collection.py --kernel a16w16 --versions 8 --configs llir+amdgcnas --K 32768 --dtype bf16 --counters VmemLatency
+```
+
+The counter runs launch one dispatch at a time, so the clock is higher than in the timed window and a load takes somewhat more cycles. Compare the columns with each other.
 
 ## 6. What Comes Next
 
-Every version so far hides the latency of the loads. In [`v9_cache_reuse`](../v9_cache_reuse/README.md), we make the loads themselves faster: XCD-aware PID remapping and `GROUP_SIZE_M` workgroup swizzling let more of them find their data in a cache.
+Every version so far hides the latency of the loads, and v8 reaches the end of that road: the TCP is full, so issuing the loads even earlier would not help. What is left is to make the loads themselves shorter. In [`v9_cache_reuse`](../v9_cache_reuse/README.md), XCD-aware PID remapping and `GROUP_SIZE_M` workgroup swizzling let more of them find their data in a cache.

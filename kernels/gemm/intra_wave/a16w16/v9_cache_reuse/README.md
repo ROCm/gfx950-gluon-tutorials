@@ -19,9 +19,21 @@ v9_cache_reuse/
 
 ## 2. Motivation
 
-The previous versions hide the latency of the loads. v4 issues them ahead of time, and v8 spreads them evenly over the loop. Neither makes a load any shorter. So when memory needs more time than the loop can hide, the MFMAs wait. At M = N = 4096 this happens from K = 16384 on: v8's MFMAs then fill only 72–73% of the cycles.
+The previous versions hide the latency of the loads behind MFMAs: v4 issues the loads ahead of time, and v8 spreads them evenly over the loop. At large K that is not enough. From K = 16384 on, v8's MFMAs fill only 69–77% of the loop, because its loads wait to issue ([v8 §5.2](../v8_sliceMN/README.md#52-bottleneck-analysis-at-large-k-the-loads-still-wait)). The L1 of the CU holds so few loads that the loop can hide about 1,400 cycles of latency, and a load takes 2,000 cycles or more. Issuing the loads even earlier would not help, because the L1 is full. The loads themselves have to become shorter.
 
-This version makes the loads themselves shorter: more of them find their data in a cache, and fewer have to go to HBM. It changes only which tile a workgroup computes and which half of that tile comes first. The loop and the epilogue are v8's.
+Hardware counters show why they take so long at large K:
+
+| v8, M = N = 4096, bf16 | K = 8192 | 16384 | 32768 | 65536 |
+|---|---|---|---|---|
+| Average latency of one request from the L1 to the L2, cycles | 581 | 869 | 975 | 829 |
+| Share of these requests that miss the L2 | 28% | 40% | 42% | 31% |
+
+- **More requests miss the L2**, up to 42% instead of 28%.
+- **The misses themselves take longer.** At K = 65536 nearly as few requests miss the L2 as at K = 8192, but a request still takes 829 cycles instead of 581.
+
+(Medians of three runs. The first row is `TCP_TCC_READ_REQ_LATENCY_sum` / `TCP_TCC_READ_REQ_sum`, the second `TCC_EA0_RDREQ_sum` / `TCP_TCC_READ_REQ_sum`, collected as in §3.5.)
+
+This version makes the loads shorter: more of them find their data in a cache, and fewer have to go to HBM. It changes only which tile a workgroup computes and which half of that tile comes first. The loop and the epilogue are v8's.
 
 There are two caches to reuse:
 
@@ -154,7 +166,7 @@ The math model predicts that GM = 4, 6, or 8 should reuse more of the L2 than v8
 **Observations**:
 - v8 (no XCD remapping) and v9 GM=1 (XCD remapping with the suboptimal grouping) have the most L2 misses, 4.8M and 4.9M. Both have f(GM) = 18 in §3.4: v8 needs all of A in each XCD, and v9 GM=1 all of B.
 - GM = 4, 6, and 8 all land at 3.2M, as the model predicts for the three values with f(GM) = 12. That is 34% fewer misses than v8, close to the 33% that 12 against 18 gives.
-- Fewer L2 misses mean less traffic to HBM and between XCDs, which is what the loop waits for at large K (§5).
+- Fewer L2 misses mean less traffic to HBM and between XCDs, which is what the loop waits for at large K (§2).
 
 Counters are collected using:
 ```bash
@@ -272,7 +284,7 @@ Change in TFLOPS against v9 without the start halves (bf16, median of five runs)
 
 **At M = N = 4096:**
 
-- **From K = 16384 on, v9 leads by 14%.** v8's loop waits for memory there, and its MFMAs fill only 72–73% of the cycles. In v9 they fill 89–92%.
+- **From K = 16384 on, v9 leads by 14%.** v8's loop waits for memory there (§2). In v9 a load at K = 32768 takes 1,241 cycles on average instead of 2,322, which is within the 1,400 cycles or so that the loop can hide. The in-loop MFMA efficiency stays between 90% and 94% (medians of five traces).
 - **Between K = 1024 and 8192, v9 leads by 2–5%.** The loop hides most of the latency there, so shorter loads help less.
 - **At K = 512 the two are equally fast.** Such a launch spends most of its time outside the loop. The better L2 reuse alone makes v9 3.7% faster, but the start halves lose about as much again through the C stores (§4.4).
 
