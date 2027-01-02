@@ -62,6 +62,7 @@ EFFICIENCY = {  # in-loop MFMA efficiency in %, M = N = 4096
     "v8": [86.8, 89.0, 87.4, 95.2, 80.0, 93.1, 92.6, 93.5, 93.1, 77.4, 68.8, 71.1],
 }
 COLOR = {"v7": "#4a3aa7", "v8": "#eb6834", "v9": "#2a78d6", "v10": "#008300"}  # color = version
+TINT = {"v7": "#c8c3e3", "v8": "#f8cdb9"}  # the same hue, light enough for a line on top of it
 STYLE = {4096: dict(ls="-", marker="o"), 8192: dict(ls=(0, (4, 2)), marker="s", mfc="white")}
 INK, DIM, GRID = "#0b0b0b", "#52514e", "#e4e3df"
 A16W16 = os.path.join(
@@ -87,62 +88,48 @@ def save(fig, out, bottom=0):
 
 
 def chart_with_efficiency(before, after, out):
-    """TFLOPS on the left axis, in-loop efficiency on the right one. The limits keep the two groups
-    of lines apart, so that a crossing of two lines always compares the same quantity."""
-    fig, ax = plt.subplots(figsize=(10, 6.4))
+    """TFLOPS as bars on the left axis, in-loop efficiency as lines on the right one. Both axes start
+    at zero and have the same number of steps, so that they share the grid lines."""
+    fig, ax = plt.subplots(figsize=(10, 5.6))
     right = ax.twinx()
-    for version in (before, after):
-        color = COLOR[version]
+    width = 0.38
+    for side, version in ((-1, before), (1, after)):
+        x = [i + side * (width + 0.03) / 2 for i in range(len(K))]
+        label = f"{version} TFLOPS (left axis)"
+        ax.bar(x, TFLOPS[version, 4096], width, color=TINT[version], label=label)
         right.plot(
-            K,
             EFFICIENCY[version],
-            color=color,
-            lw=2,
-            ls=(0, (4, 2)),
-            marker="s",
-            ms=6,
-            mfc="white",
-            mew=1.6,
-            label=f"{version}, in-loop MFMA efficiency (right axis)",
-        )
-        ax.plot(
-            K,
-            TFLOPS[version, 4096],
-            color=color,
-            lw=2,
+            color=COLOR[version],
+            lw=2.2,
             marker="o",
-            ms=6,
-            label=f"{version}, TFLOPS (left axis)",
+            ms=7,
+            mec="white",
+            mew=1.4,
+            label=f"{version} in-loop MFMA efficiency (right axis)",
         )
-    style_k_axis(ax)
-    ax.set_ylim(700, 2500)
-    ax.set_yticks(range(800, 1601, 200))
-    ax.set_ylabel("TFLOPS", color=INK, y=0.28)
+    ax.set_xticks(range(len(K)), K)
+    ax.set_xlabel("K", color=INK)
+    ax.set_ylim(0, 2000)
+    ax.set_yticks(range(0, 2001, 400))
+    ax.set_ylabel("TFLOPS", color=INK)
     right.set_ylim(0, 100)
-    right.set_yticks(range(50, 101, 10))
-    right.set_yticklabels([f"{t}%" for t in range(50, 101, 10)])
-    right.set_ylabel("In-loop MFMA efficiency", color=INK, y=0.75)
-    right.tick_params(colors=DIM)
+    right.set_yticks(range(0, 101, 20), [f"{t}%" for t in range(0, 101, 20)])
+    right.set_ylabel("In-loop MFMA efficiency", color=INK)
+    ax.grid(axis="y", color=GRID)
+    ax.set_axisbelow(True)
     for a in (ax, right):
-        a.grid(axis="y", color=GRID)
-        a.set_axisbelow(True)
-        a.spines["top"].set_visible(False)
-    lines = [line for a in (right, ax) for line in a.get_lines()]
-    fig.legend(
-        lines,
-        [line.get_label() for line in lines],
-        loc="lower center",
-        ncol=2,
-        frameon=False,
-        handlelength=3.2,
-    )
+        a.tick_params(colors=DIM, length=0)
+        a.spines[["top", "left", "right"]].set_visible(False)
+    handles, labels = (b + r for b, r in zip(*(a.get_legend_handles_labels() for a in (ax, right))))
+    fig.legend(handles, labels, loc="lower center", ncol=2, frameon=False, columnspacing=3)
     ax.set_title(
         f"bf16 GEMM on one MI355X, M = N = 4096: {before} and {after}",
         loc="left",
         color=INK,
         fontsize=13,
+        pad=12,
     )
-    save(fig, out, bottom=0.09)
+    save(fig, out, bottom=0.1)
 
 
 def chart(before, after, out):
